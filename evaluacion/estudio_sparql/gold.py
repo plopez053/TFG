@@ -57,7 +57,7 @@ GOLD = [
          ref="""SELECT (COUNT(DISTINCT ?p) AS ?n) WHERE {
            ?p a bo:Proposicion ; bo:presentadaPor br:grupo_eh_bildu ; bo:trataTemaAmplio br:t_vivienda ;
               bo:tieneResultado ?r . FILTER(?r IN (bo:Aprobada, bo:AprobadaConEnmienda)) }""",
-         must=["3"], must_not=["0"]),  # 5->3 (Ronda 42, 2026-09-17): fix de "decae" en result_re (vectorial/indexado.py)
+         must=["3"], must_not=["0"]),
     dict(id="g11", shape="ratio",
          q="¿Cuántas proposiciones sobre movilidad ha presentado EH Bildu y cuántas se han rechazado?",
          ref="""SELECT (COUNT(DISTINCT ?p) AS ?total) (COUNT(DISTINCT ?re) AS ?rech) WHERE {
@@ -77,9 +77,8 @@ GOLD = [
            ?p a bo:Proposicion ; bo:trataTemaAmplio br:t_medioambiente ; bo:presentadaPor ?g .
            ?g rdfs:label ?ng . FILTER(?g != br:grupo_desconocido) }
            GROUP BY ?ng ORDER BY DESC(?n) LIMIT 3""",
-         # PP y EH BILDU empatan a 60 -- el orden entre ambos con DESC(?n) no
-         # está garantizado por SPARQL, no fijar "top" (ver misma corrección
-         # aplicada en regression_qa.py el 2026-09-16).
+         # PP y EH BILDU empatan a 60: el orden entre ambos con DESC(?n) no está
+         # garantizado por SPARQL, así que no se fija "top"
          must=["EH BILDU"]),
     dict(id="g14", shape="ranking",
          q="¿Qué grupo ha presentado más proposiciones sobre educación?",
@@ -140,7 +139,7 @@ GOLD = [
            ?p a bo:Proposicion ; bo:presentadaPor ?g . FILTER(?g IN (br:grupo_eh_bildu, br:grupo_pp))
            OPTIONAL { ?p bo:tieneResultado ?r . FILTER(?r IN (bo:Aprobada, bo:AprobadaConEnmienda)) . BIND(?p AS ?ap) } }
            GROUP BY ?g""",
-         must=["646", "978"]),  # totales, estables; aprobadas variaron 85/168->73/150->71/148 (Ronda 40) ->49/128 (Ronda 42)
+         must=["646", "978"]),  # los totales, que no dependen de la clasificación del resultado
 
     # ---------------- capa personas ----------------
     dict(id="g23", shape="persona",

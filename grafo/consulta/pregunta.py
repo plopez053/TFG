@@ -27,9 +27,8 @@ from grafo.consulta.recursos import _ejecutar, _llm_invoke, _PREFIXES
 # (importes, asistencia).
 #
 # Sirve para comprobar que una consulta SPARQL cubre lo que pregunta la pregunta
-# (`cobertura`): la causa principal de respuestas falsas en la evaluación
-# independiente eran consultas que se ejecutaban bien pero ignoraban el tema, el
-# grupo o parte del rango de años.
+# (`cobertura`): una consulta puede ejecutarse bien y aun así ignorar el tema, el
+# grupo o parte del rango de años, y entonces la respuesta es falsa.
 
 ANIO_MIN, ANIO_MAX = 2007, 2026
 LEGISLATURA_ACTUAL = 2023
@@ -41,8 +40,8 @@ LEGISLATURA_INICIO = CONSTITUCION[LEGISLATURA_ACTUAL]
 
 def _norm(s: str) -> str:
     s = "".join(c for c in unicodedata.normalize("NFD", s.lower()) if unicodedata.category(c) != "Mn")
-    # variantes ortográficas de una misma palabra: las actas escriben "quioscos" y la pregunta
-    # "kioscos" (novena evaluación: el grafo respondía que no constaba, y sí había una proposición)
+    # variantes ortográficas de una misma palabra: las actas escriben "quioscos" y la
+    # pregunta puede decir "kioscos"
     s = re.sub(r"\bquiosc", "kiosc", s)
     return re.sub(r"\s+", " ", s)
 
@@ -210,16 +209,16 @@ _NO_ASUNTO = {"pleno", "plenos", "bilbao", "ayuntamiento", "proposicion", "propo
               "relacionado", "relacionada", "relacionados", "relacionadas", "cosa", "cosas", "cuestion",
               "consta", "constan", "existe", "existen", "debatido", "debatida", "hablado", "comentado",
               "persona", "personas", "gente", "vecinos", "vecinas", "ciudadania", "centro", "municipio",
-              # "atención a la infancia": el asunto es la infancia; exigir también "atención" dejaba 6
-              # proposiciones de las ~40 y cambiaba el ranking de grupos (octava evaluación)
+              # "atención a la infancia": el asunto es la infancia; exigir también "atención"
+              # dejaría fuera la mayoría de las proposiciones
               "atencion"}
 
 
 # Palabras del asunto que no cubre ningún tema ni grupo reconocido. Se quitan
 # palabra a palabra: en "la peatonalización de la calle Ledesma" el tema
 # (peatonalización) está en el vocabulario, pero "Ledesma" no, y la consulta
-# tiene que buscarlo (antes se descartaba el asunto entero y se respondió con
-# una peatonalización de otra calle).
+# tiene que buscarlo; si se descartara el asunto entero, la respuesta podría
+# ser de otra calle.
 def _palabras_asunto(frase: str, a: "Analisis") -> List[str]:
     # un número pegado a una palabra va con ella ("formula 1", "bilbobus 38")
     # las palabras cortas solo si son nombres propios de la pregunta ("la Ría")
@@ -234,9 +233,7 @@ def _palabras_asunto(frase: str, a: "Analisis") -> List[str]:
     palabras = [w for w in palabras if w[:4] not in reconocido
                 and not any(re.fullmatch(pat, w) for pat, _, _ in _GRUPOS)]
     # las palabras de acción no identifican el asunto ("la implantación de la
-    # Zona 30", "la subida de la plusvalía"): se quitan si queda alguna otra.
-    # Antes solo se quitaban con un tema reconocido, y "subida de la tasa de
-    # plusvalía" se relajó hacia "subida" (cualquier subida, con sus votos)
+    # Zona 30", "la subida de la plusvalía"): se quitan si queda alguna otra
     sin_acciones = [w for w in palabras if w not in _ACCIONES]
     if sin_acciones or a.temas:
         palabras = sin_acciones
@@ -279,6 +276,18 @@ _PALABRAS_CIUDADANA = {"vecinal", "vecinales", "ciudadana", "ciudadanas", "ciuda
                        "entidad", "entidades", "plataforma", "plataformas", "organizacion", "organizaciones"}
 
 
+# lo que decide otra institución u otro municipio (el grafo solo tiene el Pleno de Bilbao).
+# "insta a las Juntas Generales / a la Junta de Gobierno" sí es del Pleno: hace falta un
+# verbo de decisión de esa institución, o "pleno/ayuntamiento de" otro municipio.
+_OTRA_INSTITUCION = re.compile(
+    r"\b(en|de) (las |el |la )?(juntas generales|parlamento( vasco)?|congreso|senado|diputacion( foral)?)\b"
+    r".{0,60}\b(vot|aprob|decid|acord|rechaz)"
+    r"|\b(vot|aprob|decid|acord|rechaz)\w*\b.{0,40}\b(en|las|el|la) (juntas generales|parlamento( vasco)?|congreso|senado)\b"
+    r"|\b(decidi|aprob|acord)\w* (la )?junta de gobierno|\bjunta de gobierno( local)? (decidi|aprob|acord)"
+    r"|\b(pleno|ayuntamiento|concejo) de (?!bilbao\b)(getxo|barakaldo|basauri|leioa|portugalete|santurtzi|sestao|erandio"
+    r"|galdakao|durango|bermeo|gernika|donostia|san sebastian|vitoria|gasteiz|madrid|barcelona|pamplona|iruna)\b")
+
+
 def analizar(pregunta: str) -> Analisis:
     q = _norm(pregunta)
     a = Analisis()
@@ -292,6 +301,8 @@ def analizar(pregunta: str) -> Analisis:
         a.importe = True
     elif re.search(r"\bfalt(ado|o|aron|an)\b|asistenci|ausenci|ausentes?\b|no (acudio|asistio)", q):
         a.fuera_de_alcance = "asistencia"
+    elif _OTRA_INSTITUCION.search(q):
+        a.fuera_de_alcance = "otra_institucion"
 
     vistos = set()
     for patron, slug, etiqueta in _temas():
@@ -315,14 +326,13 @@ def analizar(pregunta: str) -> Analisis:
     m_rango = re.search(r"(?:entre|de(?:sde)?)\s+(?:el\s+)?(\d{4})\s+(?:y|a|hasta)\s+(?:el\s+)?(\d{4})"
                         r"|\b(\d{4})\s*[-/]\s*(\d{4})\b", q)
     # "la legislatura 2019-2023", "el mandato de 2015": de su pleno de
-    # constitución al de la siguiente (antes, de enero de 2019 a diciembre de
-    # 2023, con plenos de las corporaciones anterior y siguiente)
+    # constitución al de la siguiente, no de enero a diciembre
     m_leg = re.search(r"\b(?:legislatura|mandato|corporacion)\s+(?:de\s+|del?\s+)?(\d{4})(?:\s*[-/]\s*(\d{4}))?\b", q)
     if m_leg and int(m_leg.group(1)) in CONSTITUCION and (
             not m_leg.group(2) or int(m_leg.group(2)) == int(m_leg.group(1)) + 4):
         ini = int(m_leg.group(1))
         # sin recortar a ANIO_MAX: "legislatura 2023-2027" nombra 2027 y la
-        # cobertura rechazaba una consulta que lo incluía (sexta evaluación)
+        # cobertura tiene que aceptar una consulta que lo incluya
         a.anios = (ini, ini + 4)
         a.desde_fecha = CONSTITUCION[ini]
         if ini + 4 in CONSTITUCION:
@@ -344,8 +354,7 @@ def analizar(pregunta: str) -> Analisis:
           and not re.search(r"\b(?:que|cual|cuales|cada|por|varias)\s+(?:legislatura|mandato)s?\b|\blegislaturas\b", q)):
         # "en toda la legislatura", "este mandato": la actual, que empieza en
         # junio de 2023 (los plenos de enero a mayo son de la anterior). No en
-        # "¿en qué legislatura...?" ni "por legislatura", que las comparan (en la
-        # sexta evaluación activaba la actual y la cobertura rechazaba la consulta)
+        # "¿en qué legislatura...?" ni "por legislatura", que las comparan
         a.anios = (LEGISLATURA_ACTUAL, ANIO_MAX)
         a.desde_fecha = LEGISLATURA_INICIO
     # "los presupuestos municipales de 2016": el año es el del ejercicio, no el
@@ -491,24 +500,22 @@ def cobertura(a: Analisis, sparql: str) -> List[str]:
 
 # Núcleo del asunto de una pregunta, marcado por el LLM.
 #
-# El análisis por reglas solo encontraba el asunto detrás de "sobre X",
-# "relacionado con X", "se ha debatido de X"... y en las evaluaciones
-# independientes se le escapaban formulaciones corrientes ("la instalación de
-# una noria en el Arenal", "la modificación del Plan General", "rebajar el IBI a
-# las familias numerosas") o elegía mal la palabra ("hermanamiento con una
-# ciudad extranjera" -> "extranjera"). Sin asunto, la consulta la escribía el
-# LLM filtrando por una palabra suelta, y de ahí salían la mayoría de las
-# respuestas falsas.
+# El análisis por reglas solo encuentra el asunto detrás de "sobre X",
+# "relacionado con X", "se ha debatido de X"... y se le escapan formulaciones
+# corrientes ("la instalación de una noria en el Arenal", "rebajar el IBI a las
+# familias numerosas") o elige mal la palabra ("hermanamiento con una ciudad
+# extranjera" -> "extranjera"). Sin asunto, la consulta del LLM filtra por una
+# palabra suelta y la respuesta suele ser falsa.
 #
-# Aquí el LLM NO escribe ninguna consulta: solo copia de la pregunta las
+# Aquí el LLM no escribe ninguna consulta: solo copia de la pregunta las
 # palabras que nombran el asunto concreto y dice cuáles son imprescindibles
 # (para relajar la búsqueda sin perder el sentido). Todo lo que devuelve se
 # comprueba contra la pregunta: una palabra que no esté en ella se descarta, así
 # que no puede inventar filtros. El resultado se guarda en caché por pregunta
 # para que las ejecuciones sean reproducibles.
 
-# v2: las enumeraciones con "y" se separan en alternativas (§7.16); con otra
-# versión del prompt no se reutilizan las respuestas guardadas
+# versión del prompt en el nombre de la caché: con otro prompt no se reutilizan
+# las respuestas guardadas
 _CACHE = os.path.join(CACHE_GRAFO, "nucleo_v2.json")
 _LOCK = threading.Lock()
 _MEMO = None
@@ -594,8 +601,8 @@ def _validar(d, pregunta: str):
 
 
 # "el Metro de Bilbao y sus estaciones": lo que sigue a "y" con posesivo es una parte de lo
-# anterior, no otro asunto. Como alternativa sumaba a los recuentos todo lo que contuviera
-# "estaciones" (autobuses, tren): 83 proposiciones en vez de las ~42 del Metro (octava evaluación).
+# anterior, no otro asunto; como alternativa, sumaría todo lo que contenga "estaciones"
+# (autobuses, tren).
 def _sin_posesivos(d):
     if not d or len(d.get("alternativas") or []) < 2:
         return d
@@ -657,8 +664,8 @@ def _indice_asunto(g) -> dict:
                 if de_que_trata:
                     tratan.setdefault(str(row.p), []).append(t)
         # los encabezados de sección ("18. PROPOSICIONES", "MOCIONES DE URGENCIA") no son
-        # proposiciones: sin título propio, grupo ni resultado, pero con las menciones de toda la
-        # sección. En la octava evaluación uno salió como "la última vez que se debatió" (o09).
+        # proposiciones: no tienen título propio, grupo ni resultado, pero sí las menciones de
+        # toda la sección
         # nombres propios del debate (construccion/debates.py): solo como menciones, en las
         # formas que distinguen tratar de mencionar (ver _props_asunto)
         debate = {}
@@ -693,21 +700,14 @@ def _raiz(w: str) -> str:
     return re.sub(r"(es|as|os|s|a|o|e)$", "", w) if len(w) > 5 else w
 
 
-# Cuando la pregunta trata de un asunto que no es un tema del vocabulario
-# ("arbolado", "Ledesma", "precio del agua"), el LLM local no sabía dónde
-# buscarlo: inventaba etiquetas de tema y la consulta daba 0. Se le da el
-# bloque ya comprobado sobre el grafo (título, subtemas o menciones) con el
-# número de proposiciones que encuentra. Se exigen todas las palabras
-# específicas del asunto; las muy frecuentes ("urbano" casa "urbanismo") se
-# descartan si queda alguna otra.
-# proposiciones con algún campo (título, subtema, mención) que contiene todas
-# las raíces del asunto; misma regla que la pista
+# Proposiciones cuyo asunto no es un tema del vocabulario ("arbolado", "Ledesma",
+# "precio del agua"): las que tienen algún campo (título, subtema, mención) con
+# todas las raíces del asunto, la misma regla que la pista para el LLM.
 # grupos: alternativas de raíces ("el Athletic o San Mamés" -> [[athletic],
 # [mames]]); dentro de cada una se exigen todas. Primero se buscan las que
-# TRATAN del asunto (título o subtemas); solo si no hay ninguna, las que lo
-# mencionan: en la tercera evaluación, una proposición sobre las piscinas de
-# Txurdinaga que solo mencionaba Etxebarria salió como "aprobada sobre el
-# parque de Etxebarria".
+# tratan del asunto (título o subtemas) y solo si no hay ninguna, las que lo
+# mencionan: una proposición sobre las piscinas de Txurdinaga que menciona
+# Etxebarria no es una proposición sobre el parque de Etxebarria.
 def _props_asunto(g, grupos, solo_trata=False, con_menciones=False) -> list:
     if grupos and isinstance(grupos[0], str):
         grupos = [grupos]
@@ -720,10 +720,10 @@ def _props_asunto(g, grupos, solo_trata=False, con_menciones=False) -> list:
     if solo_trata:
         return buscar(_INDICE_TRATA)
     if con_menciones:
-        # también lo nombrado en el debate (Mercado del Ensanche, Palacio de Justicia: octava evaluación).
+        # también lo nombrado en el debate (Mercado del Ensanche, Palacio de Justicia).
         # Las palabras de una alternativa tienen que estar juntas en un mismo campo: repartidas entre
-        # campos ("seguridad" en el título, "Bilbao la Vieja" en el debate) entraban proposiciones sin
-        # relación, porque "Seguridad" es también un nombre propio (el área municipal)
+        # campos ("seguridad" en el título, "Bilbao la Vieja" en el debate) entrarían proposiciones
+        # sin relación, porque "Seguridad" es también un nombre propio (el área municipal)
         return sorted(set(buscar(todo)) | set(buscar(_INDICE_DEBATE)))
     return buscar(_INDICE_TRATA) or buscar(todo)
 
@@ -793,11 +793,11 @@ def _asunto_desde_nucleo(analisis, pregunta: str) -> None:
     analisis.asunto = list(dict.fromkeys(w for alt in alternativas for w in alt))
     analisis.asunto_alternativas = alternativas if len(alternativas) > 1 else []
     analisis.asunto_clave = claves
-    # Las alternativas se SUMAN. "medio ambiente y zonas verdes": medio ambiente
-    # es un tema y zonas verdes no; antes el tema se ponía como filtro y se
-    # contaban las de medio ambiente QUE ADEMÁS hablaban de zonas verdes. Y un
-    # tema dentro de un asunto más concreto ("el barrio de Otxarkoaga") no se
-    # cruza con él: el asunto ya lo concreta (salían 1 de 13).
+    # Las alternativas se suman. "medio ambiente y zonas verdes": medio ambiente es
+    # un tema y zonas verdes no; poner el tema como filtro contaría solo las de
+    # medio ambiente que además hablan de zonas verdes. Y un tema dentro de un
+    # asunto más concreto ("el barrio de Otxarkoaga") no se cruza con él: el
+    # asunto ya lo concreta.
     temas_alt = list(dict.fromkeys(temas_alt))
     if dentro and (alternativas or len(temas_alt) > 1):
         analisis.asunto_temas = temas_alt
@@ -846,9 +846,9 @@ def _pista_asunto(g, analisis) -> str:
 
     # Se exigen las palabras específicas y los nombres propios; las muy
     # frecuentes ("urbano") se descartan. Una palabra sin ninguna coincidencia
-    # NO se descarta: antes se quitaba y la búsqueda se ensanchaba sin avisar
-    # ("ampliación del Bilbobus hasta Otxarkoaga" -> 97 de Bilbobus y
-    # Otxarkoaga); ahora da 0 y la respuesta es que no consta.
+    # no se descarta: quitarla ensancharía la búsqueda sin avisar ("ampliación
+    # del Bilbobus hasta Otxarkoaga" daría todas las de Bilbobus y Otxarkoaga);
+    # así da 0 y la respuesta es que no consta.
     def especificas_de(palabras):
         raices = [(_raiz(w), cumplen([rf"\b{re.escape(_raiz(w))}"])) for w in palabras]
         esp = ([r for r, n in raices if n <= 0.03 * total or r in propios or r.isdigit()] or [r for r, n in raices if n])

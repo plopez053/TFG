@@ -99,7 +99,7 @@ _STOPWORDS_ENUNCIADO = {
     "voto", "votaron", "votado", "votar", "aprobo", "aprobaron", "rechazo", "rechazaron",
     "presento", "presentaron", "trato", "trataron", "tratado", "tratar", "ultima", "ultimo",
     "ultimas", "ultimos", "reciente", "cuanto", "cuanta", "cuantos", "cuantas",
-    # "año(s)" no es un tema; antes no se buscaba porque su regex (sin ñ) no casaba con nada
+    # "año(s)" no es un tema (sin tildes queda "ano", "anos")
     "ano", "anos",
 }
 
@@ -194,6 +194,24 @@ _PARTIDOS_PREGUNTA = [
     (r'equipo\s+de\s+gobierno|gobierno\s+municipal', "EQUIPO DE GOBIERNO"),
     (r'grupo\s+mixto', "GRUPO MIXTO"),
 ]
+
+
+# El filtro de grupo solo sirve cuando el grupo es el que propone ("¿qué propuso
+# el PP sobre aparcamientos?"). Si se pregunta cómo votó o qué dijo un grupo sobre
+# una iniciativa de otro ("¿cómo votó el PP los presupuestos de 2016?"), el debate
+# que responde no es de ese grupo y el filtro lo quitaría antes de reordenar. Con
+# dos grupos en la pregunta ("Elkarrekin ante la proposición del PP") tampoco se
+# sabe cuál propone.
+_GRUPO_PROPONE_RE = re.compile(r"propus|propuest|propon|present|iniciativ|proposici|moci[oó]n", re.I)
+_VOTO_U_OPINION_RE = re.compile(
+    r"\bvot|abstuv|abstenc|apoy|\ba favor\b|\ben contra\b|\bdij|\bdic[eh]|\bopin|\bposici[oó]n|\bpostura"
+    r"|\bante\b|\brespecto|\bdefend|\bcritic|\bvalor[oa]", re.I)
+
+
+def _grupo_es_proponente(question: str) -> bool:
+    grupos = {g for patron, g in _PARTIDOS_PREGUNTA if re.search(patron, question, re.I)}
+    return (len(grupos) == 1 and bool(_GRUPO_PROPONE_RE.search(question))
+            and not _VOTO_U_OPINION_RE.search(question))
 
 
 # =============================================================================
@@ -295,9 +313,8 @@ MULTIQUERY_PROMPT = "Genera 3 variantes de: '{question}' centradas en el sujeto 
 
 
 # De los fragmentos que coinciden, k repartidos a lo largo del tiempo (uno por
-# debate) o, si se pide lo más reciente, los k más nuevos. Antes se tomaban los
-# k primeros en orden de inserción, que para cualquier palabra frecuente eran
-# siempre las actas de 2007-2008.
+# debate) o, si se pide lo más reciente, los k más nuevos. En orden de inserción,
+# una palabra frecuente devolvería siempre las actas de 2007-2008.
 def _elegir_por_fecha(ids: List[str], metas: List[dict], k: int, reciente: bool) -> List[str]:
     por_debate: "OrderedDict[tuple, str]" = OrderedDict()
     for cid, m in zip(ids, metas):
@@ -359,7 +376,7 @@ class Recuperacion:
         if not year_match:
             return []
         q_low = question.lower()
-        # \b: sin él "mayoría" activaba el filtro de mayo
+        # \b para que "mayoría" no active el filtro de mayo
         month_found = next((m for m in MESES_ES if re.search(rf'\b{m}\b', q_low)), None)
         estacion = next((ms for nombre, ms in ESTACIONES.items() if re.search(rf'\b{nombre}\b', q_low)), None)
         target_year = year_match.group(1)
@@ -373,9 +390,8 @@ class Recuperacion:
         else:
             target_pattern = target_year
             valid_dates = [d for d in known_dates if target_pattern in d]
-            # "los presupuestos de 2022" se aprueban a finales de 2021: sin los plenos de
-            # octubre a diciembre del año anterior, el filtro dejaba fuera la votación (octava
-            # evaluación: todo lo recuperado era de 2022 y nunca se encontró la de noviembre de 2021)
+            # "los presupuestos de 2022" se aprueban a finales de 2021: se incluyen los plenos
+            # de octubre a diciembre del año anterior
             if re.search(r'presupuest|ejercicio', q_low):
                 previo = str(int(target_year) - 1)
                 valid_dates += [d for d in known_dates
@@ -542,7 +558,7 @@ class Recuperacion:
         return out
 
     # canal temático: proposiciones clasificadas con el tema de la pregunta,
-    # aunque su texto no repita la palabra (ver memoria 1.1)
+    # aunque su texto no repita la palabra
     def _thematic_search(self, question: str, valid_dates: list,
                          max_proposals: int = 40, pool_limit: int = 20000) -> List[Document]:
         rollup = _load_tema_rollup()
@@ -568,8 +584,8 @@ class Recuperacion:
         fechas = _filtro_fechas(valid_dates)
         where = {"$and": [tema_clause, fechas]} if fechas else tema_clause
 
-        # primero solo metadatos (un tema grande supera los 10.000 chunks); con
-        # un pool_limit bajo se perdían los años más recientes de los temas grandes
+        # primero solo los metadatos: un tema grande supera los 10.000 fragmentos y, con
+        # un pool_limit bajo, se quedarían fuera los años más recientes
         try:
             res = self.vector_store.get(where=where, limit=pool_limit, include=["metadatas"])
         except Exception as e:
@@ -636,7 +652,7 @@ class Recuperacion:
     def _apply_party_filter(self, docs: List[Document], question: str,
                             min_docs: int = 3) -> List[Document]:
         target_party = self._detect_party_in_question(question)
-        if not target_party:
+        if not target_party or not _grupo_es_proponente(question):
             return docs
 
         def es_proponente(d: Document) -> bool:
@@ -830,7 +846,7 @@ class Seleccion:
         filtered = [d for d in docs if any(d.metadata.get('topic', '').startswith(p) for p in valid_prefixes)]
         return filtered if filtered else docs
 
-    # pleno concreto: sus fragmentos tal cual. Pregunta general: aspiradora + rescate (ver memoria 1.5)
+    # pleno concreto: sus fragmentos tal cual. Pregunta general: aspiradora + rescate
     def _select_final_docs(self, candidates: List[Document], question: str,
                            exact_date: bool) -> List[Document]:
         if exact_date:

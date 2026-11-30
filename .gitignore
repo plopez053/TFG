@@ -33,3 +33,9 @@ frontend/.chainlit/translations/
 *.log
 *.bak
 *.bak_*
+
+# Volcado del contexto de cada consulta (vectorial/generacion.py)
+debug_context.txt
+
+# Material de trabajo y de la defensa, fuera del repositorio
+material/

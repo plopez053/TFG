@@ -8,7 +8,7 @@ import threading
 
 from comun.proveedores import (build_gemini as _build_gemini, GOOGLE_CLOUD_PROJECT, LLM_MODEL_GEMINI,
                                LLM_MODEL_GRAPHRAG, LLM_MODEL_GROQ, ping_ollama as _ping_ollama,
-                               SOLO_NUBE, texto_llm as _texto_llm)
+                               SOLO_NUBE, texto_llm as _texto_llm, GROQ_TIMEOUT_S, GROQ_MAX_RETRIES)
 from comun.rutas import GRAFO_TTL as GRAPH_TTL
 
 
@@ -31,16 +31,16 @@ def _load_graph():
                 bo = Namespace("http://bilbao.tfg/ontology#")
                 # el .ttl ya trae sin copias en euskera, con fechas, voto por grupo
                 # de las votaciones nominales, un pleno por acta y legislaturas
-                # (construccion/enriquecer.py); antes se hacía aquí, en memoria
+                # (construccion/enriquecer.py)
                 if (None, bo.enriquecido, None) not in g:
                     print("[!] El grafo no está enriquecido: reconstrúyelo con python -m grafo.construccion.build_rdf", flush=True)
                 _graph = g
     return _graph
 
 
-# Esquema compacto + 3 ejemplos elegidos por parecido a la pregunta. Según el
-# estudio de ablación (ESTUDIO_SPARQL_LOCAL.md) acierta más que el prompt largo
-# anterior, con un tercio del tamaño.
+# Esquema compacto + 3 ejemplos elegidos por parecido a la pregunta. En el
+# estudio de evaluacion/estudio_sparql acierta más que un prompt largo con todo
+# el esquema, con un tercio del tamaño.
 _PREFIXES = """PREFIX bo: <http://bilbao.tfg/ontology#>
 PREFIX br: <http://bilbao.tfg/resource/>
 PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
@@ -118,7 +118,8 @@ def _get_llm(provider: str):
                     from langchain_groq import ChatGroq
                     groq_key = os.environ.get("GROQ_API_KEY", "")
                     _llm_cache[provider] = ChatGroq(
-                        model=LLM_MODEL_GROQ, temperature=0, api_key=groq_key, max_tokens=8192
+                        model=LLM_MODEL_GROQ, temperature=0, api_key=groq_key, max_tokens=8192,
+                        timeout=GROQ_TIMEOUT_S, max_retries=GROQ_MAX_RETRIES
                     )
                     print(f"[+] GraphRAG LLM: Groq ({LLM_MODEL_GROQ})", flush=True)
                 elif provider == "gemini":
@@ -128,8 +129,8 @@ def _get_llm(provider: str):
 
 
 # invoca el LLM con fallback automático: para SPARQL ollama -> gemini -> groq;
-# para narrar groq -> gemini -> ollama (el modelo local narraba peor y a veces
-# en bucle cuando Groq agotaba la cuota); con prefer="gemini", gemini primero
+# para narrar groq -> gemini -> ollama (el modelo local narra peor y a veces
+# entra en bucle); con prefer="gemini", gemini primero
 def _llm_invoke(prompt: str, prefer: str = "ollama") -> str:
     orden = {"ollama": ["ollama", "gemini", "groq"], "groq": ["groq", "gemini", "ollama"],
              "gemini": ["gemini", "groq", "ollama"]}[prefer]

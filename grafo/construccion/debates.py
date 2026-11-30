@@ -228,13 +228,12 @@ def resumir():
 
 # Nombres propios del debate de cada punto (bo:nombradoEnDebate).
 #
-# El grafo indexaba de qué trata cada proposición (título, subtemas) y las
+# El grafo indexa de qué trata cada proposición (título, subtemas) y las
 # entidades que el LLM extrajo de su encabezado, pero no lo que se nombra en el
-# debate. En la octava evaluación el Mercado del Ensanche (26-02-2026) y el
-# Palacio de Justicia (28-09-2023) solo aparecían en el debate, y el GraphRAG,
-# que responde solo con el grafo, no los encontraba aunque el RAG
-# vectorial sí tenía ese texto. Para que las dos estructuras tengan la misma
-# información, aquí se guardan en el grafo los nombres propios de cada debate.
+# debate: el Mercado del Ensanche (26-02-2026) o el Palacio de Justicia
+# (28-09-2023) solo aparecen en el debate. Para que el GraphRAG tenga la misma
+# información que el RAG vectorial, aquí se guardan en el grafo los nombres
+# propios de cada debate.
 #
 # Sin LLM: se toman del texto de las actas (texto_actas.corpus()) las
 # secuencias de palabras con mayúscula inicial ("Palacio de

@@ -14,7 +14,7 @@ salen. Es la misma información que tiene el grafo (resumen, temas, entidades),
 sin más texto que el de las actas.
 
 Se guarda en chroma_db_proposiciones/, aparte de la colección de fragmentos, que
-no se toca. Si el directorio no existe, el RAG funciona como antes.
+no se toca. Si el directorio no existe, el RAG funciona sin este canal.
 
 Uso:
     python scripts/indexar_proposiciones.py

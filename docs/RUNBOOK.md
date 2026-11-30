@@ -55,10 +55,10 @@ python -m grafo.construccion.build_graph --enrich --model gemini --rpm 8 --max-e
 | `gemini-3.5-flash` | — | ~5x más caro; solo si el lite se queda corto |
 | `gemini-flash-latest` | — | intermedio |
 | `groq` | `openai/gpt-oss-120b` | gratis pero el free tier limita mucho (200k tok/día) |
-| un modelo de Ollama | — | local, gratis, más lento y menos preciso (ver `desarrollo/ESTUDIO_SPARQL_LOCAL.md`) |
+| un modelo de Ollama | — | local, gratis, más lento y menos preciso |
 
-`gemini-2.5-flash` y `2.5-flash-lite` **ya no están disponibles para claves
-nuevas** (404). Si Google descomisiona `3.5-flash-lite`, actualizar
+`gemini-2.5-flash` y `2.5-flash-lite` no están disponibles para claves nuevas
+(dan 404). Si Google retira `3.5-flash-lite`, actualizar
 `GEMINI_ALIAS` y `PRECIO_USD_POR_M` en `grafo/construccion/build_graph.py`.
 
 ### Ritmo y coste

@@ -15,7 +15,7 @@ pequeños, ~1 GB de memoria entre los dos).
 
 ## Pasos
 
-1. Clonar el repositorio: `git clone https://github.com/plopez053/TFG.git && cd TFG`
+1. Clonar el repositorio: `git clone https://github.com/plopez053/TFg.git && cd TFg`
 2. Copiar a esa carpeta `datos_demo.tar.gz` y `claves_demo.tar.gz` (por USB,
    nunca por GitHub: el segundo lleva las claves) y descomprimirlos:
    `tar -xzf datos_demo.tar.gz && tar -xzf claves_demo.tar.gz`

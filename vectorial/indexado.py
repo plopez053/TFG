@@ -292,7 +292,7 @@ class Indexado:
                 if match:
                     current_speaker = match.group(1).strip()
                     # el grupo del orador anterior no vale para el nuevo: si no está en el censo
-                    # (o es ambiguo) se queda "Desconocido" (antes lo heredaba)
+                    # (o es ambiguo) queda "Desconocido"
                     current_party = "Desconocido"
                     if len(current_speaker) < 50:
                         current_party = party_map.get(re.sub(r"\s+", " ", _sin_tildes(current_speaker).upper()),

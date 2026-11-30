@@ -14,29 +14,27 @@ GRUPOS_CANONICOS = {
 def normaliza_grupo(p: str) -> str:
     s = re.sub(r"\s+", " ", (p or "")).upper()
     d = s.replace(" ", "")  # despaciado: tolera cortes de OCR ("BIL DU" -> "BILDU")
-    # Ganemos Bilbao es la candidatura de 2015 ("GANEMOS (GANEMOS): FRANCISCO
-    # SAMIR LADHOU DEL ARCO, MARÍA CONCEPCIÓN GARCÍA MARTOS", acta constitutiva
-    # del 13-06-2015); en el Pleno su grupo es Goazen Bilbao
+    # Ganemos Bilbao es el nombre de la candidatura de 2015; en el Pleno su grupo
+    # es Goazen Bilbao
     if "GOAZEN" in d or "GANEMOS" in d:
         return "GOAZEN BILBAO"
     if "ELKARREKIN" in d or "PODEMOS" in d or "EZKERANITZA" in d or "EQUO" in d:
         return "ELKARREKIN BILBAO"
-    # UDALBERRI antes de BILBAO EN COMÚN para no confundir
+    # UDALBERRI va antes que BILBAO EN COMÚN para no confundirlos
     if "UDALBERRI" in d:
         return "UDALBERRI"
-    # "Bilbao en Común" fue la coalición pre-Elkarrekin (mismos integrantes)
+    # "Bilbao en Común" es la coalición anterior a Elkarrekin Bilbao
     if "BILBAOENCOMUN" in d or "BILBAOENCOMÚN" in d or "BILBAOENKUMUN" in d:
         return "ELKARREKIN BILBAO"
     if "BILDU" in d or "EUSKALHERRIA" in d or "EAE-ANV" in d or "EAEANV" in d:
         return "EH BILDU"
-    # HB (Herri Batasuna) — predecesor de EH BILDU
+    # HB (Herri Batasuna), predecesor de EH BILDU
     if re.search(r"\bHB\b", s) or "HERRIBATASUNA" in d:
         return "EH BILDU"
     if "SOCIALIST" in d or "PSE" in d or "PSOE" in d:
         return "PSE-EE"
-    # Euskal Sozialistak, Sozialista Abertzaleak (nombre histórico en euskera de los socialistas).
-    # "Abertzaleak" solo NO basta: lo llevan también "Gazte Abertzaleak" y otros nombres que no
-    # son del PSE-EE.
+    # Euskal Sozialistak, Sozialista Abertzaleak (nombre en euskera de los socialistas).
+    # "Abertzaleak" solo no basta: también aparece en "Gazte Abertzaleak" y otros nombres.
     if "SOZIALIST" in d:
         return "PSE-EE"
     if "PNV" in d or "EAJ" in d or "NACIONALIST" in d or "JELTZALE" in d:
@@ -61,23 +59,19 @@ def normaliza_grupo(p: str) -> str:
     return p.strip()[:40]
 
 
-# segunda pasada: si el nombre normalizado no es uno de los canónicos
+# forma canónica del grupo, o "Desconocido" si no es uno de los grupos del Pleno
 def canon_grupo(grupo: str) -> str:
     g2 = normaliza_grupo(grupo)
     return g2 if g2 in GRUPOS_CANONICOS else "Desconocido"
 
 
-# Extrae el GRUPO PROPONENTE del título/texto del punto ("...que presenta el
-# Grupo Municipal EH BILDU..."). Más fiable que el metadato `party` del chunk
-# (que identifica al ORADOR que interviene, no a quien presenta la proposición).
-# Cada palabra clave se escribe con un espacio opcional entre cada letra
-# ("g\s?r\s?u\s?p\s?o") para tolerar el corte de OCR que mete un espacio
-# suelto en cualquier punto de la palabra ("Gru po", "Gr upo", "pre senta",
-# "presenta e l"...) -- sin esta tolerancia el patrón estructurado falla y
-# el código cae al fallback de "nombre de grupo en cualquier parte del
-# texto", que a veces encuentra un grupo distinto mencionado de forma
-# incidental más adelante en la página y atribuye la proposición al grupo
-# equivocado (verificado con varios casos reales del corpus).
+# Grupo que presenta la proposición, a partir del título o del texto del punto
+# ("...que presenta el Grupo Municipal EH BILDU..."). El metadato `party` del
+# fragmento es el del orador, no el del grupo proponente.
+# Las palabras clave admiten un espacio entre cada letra ("g\s?r\s?u\s?p\s?o")
+# porque el OCR parte palabras ("Gru po", "pre senta"); si el patrón no
+# encaja, el respaldo por nombre de partido puede coger un grupo mencionado
+# de pasada.
 _QUE = r"q\s?u\s?e"                          # que
 _P = r"p\s?r\s?e\s?s\s?e\s?n\s?t\s?a"       # presenta
 _F = r"f\s?o\s?r\s?m\s?u\s?l\s?a"           # formula
@@ -85,13 +79,9 @@ _EL = r"(?:e\s?l|l\s?o\s?s)"                # el/los
 _GRUPO_RE = re.compile(
     rf"(?:{_QUE}\s+(?:{_P}|{_F})[n]?\s+{_EL}|{_P}d[ao]\s+por\s+{_EL}|del|de\s+la|de\s+los)\s+"
     r"g\s?r\s?u\s?p\s?o[s]?\s+"
-    # Terminador del nombre capturado: coma/punto/"cuya"/"presenta", o "que"
-    # como palabra suelta -- "...PARTIDO POPULAR que plantea/propone/insta..."
-    # es un patrón habitual y, sin el "\bque\b" genérico (antes solo se
-    # aceptaba "que su"), la captura perezosa no encontraba terminador
-    # dentro del límite de 60 caracteres, la coincidencia fallaba entera en
-    # esa posición y el motor de regex probaba más adelante en el texto,
-    # devolviendo una captura completamente distinta y equivocada.
+    # El nombre termina en coma, punto, "cuya", "presenta" o "que" como palabra
+    # suelta ("...PARTIDO POPULAR que plantea..."). Sin un terminador dentro de
+    # los 60 caracteres la búsqueda seguiría más adelante y capturaría otro texto.
     r"(?:pol[ií]tico[s]?\s+)?(?:municipal(?:es)?\s+)?(.{3,60}?)(?:\s*,|\.|cuya|presenta|\bque\b|$)",
     re.IGNORECASE,
 )
@@ -111,9 +101,9 @@ _GRUPO_EUSKERA2_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Fallback: busca el nombre del partido directamente en el texto cuando no
-# aparece el patrón "Grupo Municipal X". Alternativas más largas/específicas
-# primero para evitar capturas parciales.
+# Respaldo: el nombre del partido en cualquier parte del texto, cuando no
+# aparece "Grupo Municipal X". Las alternativas más largas van primero para
+# evitar capturas parciales.
 _PARTIDO_DIRECTO_RE = re.compile(
     r"\b("
     r"EH\s+BILDU|EH-BILDU|EHBILDU|HERRI\s+BATASUNA|EUSKAL\s+HERRIA\s+BILDU"
@@ -126,12 +116,8 @@ _PARTIDO_DIRECTO_RE = re.compile(
     r"|UDALBERRI"
     r"|BILBAO\s+EN\s+COM[ÚU]N"
     r"|ARALAR"
-    # Único término de la lista que también es una palabra común del español
-    # ("los ciudadanos" = "the citizens", no el partido Ciudadanos/Cs). Se
-    # excluye la variante todo-minúscula para no confundirla con el sustantivo
-    # genérico -- verificado: las 7 proposiciones que esta regex atribuía al
-    # partido CIUDADANOS en todo el corpus eran en realidad falsos positivos
-    # de "los ciudadanos"/"a los ciudadanos" en el cuerpo del texto.
+    # "Ciudadanos" es también un sustantivo común ("los ciudadanos"): solo se
+    # acepta en mayúsculas o con inicial mayúscula.
     r"|(?-i:CIUDADANOS|Ciudadanos)"
     r"|VOX"
     r"|EQUIPO\s+DE\s+GOBIERNO|GOBIERNO\s+MUNICIPAL|GORBERNU\s+TALDEA"
@@ -142,33 +128,19 @@ _PARTIDO_DIRECTO_RE = re.compile(
 
 
 # Los puntos "Se da cuenta de..." (resoluciones de Alcaldía, acuerdos de la
-# Junta de Gobierno, órdenes forales...) son actos administrativos que el
-# Alcalde/Equipo de Gobierno informa al Pleno -- nunca una proposición
-# presentada por un grupo. Se resuelven aparte, sin escanear el texto
-# completo del punto: si no se hiciera así, el heurístico de "nombre de
-# grupo mencionado en el texto" termina cogiendo cualquier grupo que
-# aparezca de forma incidental en el resto de la página (censos de
-# Consejos de Distrito, listas de voto de otro punto...), atribuyendo el
-# punto a un grupo que no tiene nada que ver con él. Verificado con un caso
-# real: acta 28-11-2007, punto 10 ("Se da cuenta de la resolución de la
-# Alcaldía..."), que el heurístico de texto completo atribuía a EAJ-PNV
-# solo porque esa página incluye el censo de Consejos de Distrito.
+# Junta de Gobierno, órdenes forales...) los presenta el Gobierno, nunca un
+# grupo. Se resuelven aparte, sin mirar el resto del texto, porque en la
+# misma página suelen aparecer otros grupos (censos de los Consejos de
+# Distrito, votaciones de otros puntos).
 _DA_CUENTA_RE = re.compile(r"^\s*-?\s*\d+[.\-]?\s*se\s+da\s+cuenta", re.IGNORECASE)
-# Sobre texto despaciado (mismo truco que arriba, tolera cortes de OCR tipo
-# "Al cald�a" -> "ALCALD�A" al quitar espacios).
+# Sobre el texto sin espacios, para tolerar cortes de OCR ("Al caldía")
 _DA_CUENTA_EJECUTIVO_RE = re.compile(
     r"ALCALD|GOBIERN|GORBERNU|DELEGA|ORDENFORAL",
 )
 
-# Otros puntos del orden del día que NUNCA los presenta un grupo político,
-# sino un particular, una asociación vecinal, o son trámites del propio
-# Pleno (aprobar el acta anterior, tomar posesión/conocimiento de altas y
-# bajas de Concejales, declarar la urgencia de la convocatoria...).
-# Verificado contra el corpus completo: el heurístico de texto completo los
-# estaba atribuyendo a grupos políticos que solo aparecían mencionados de
-# forma incidental en el resto de la página (p.ej. una "Proposición vecinal"
-# acababa atribuida al Equipo de Gobierno porque su respuesta en el debate
-# la firmaba ese grupo, no porque la hubiera presentado).
+# Puntos que nunca presenta un grupo político: proposiciones de particulares
+# o asociaciones y trámites del propio Pleno (aprobación del acta anterior,
+# tomas de posesión, renuncias, declaración de urgencia...).
 _SIN_GRUPO_RE = re.compile(
     r"aprobar.{0,90}actas?\s+de\s+l\s?a\s?s?\s+sesi[oó]n"
     r"|toma\s+de\s+posesi[oó]n"
@@ -179,12 +151,9 @@ _SIN_GRUPO_RE = re.compile(
     r"|proposici[oó]n.{0,80}presentad[ao]\s+(?:por\s+)?(?:don|do[ñn]a)\b"
     r"|proposici[oó]n.{0,80}de\s+la\s+asociaci[oó]n"
     r"|proposici[oó]n.{0,80}presentad[ao].{0,60}asociaci[oó]n"
-    # Mecanismo de "proposición ciudadana" del ROM: siempre encabezada
-    # "Proposición de fecha [DATE]..." (particular o asociación vecinal,
-    # nunca un grupo político) -- verificado: de las 41 proposiciones con
-    # este encabezado en todo el corpus, ninguna menciona la palabra
-    # "grupo". Cubre también los casos de asociaciones no detectadas por
-    # el patrón anterior (AMPA, comunidades de propietarios...).
+    # Proposición ciudadana del ROM: siempre empieza por "Proposición de fecha..."
+    # y la presenta un particular o una asociación (AMPA, comunidad de
+    # propietarios...), nunca un grupo.
     r"|^\s*\d+[.\-]?\s*proposici[oó]n\s+d\s?e\s+fecha"
     r"|resultado\s+de\s+la[s]?\s+.{0,20}elecciones\s+municipales"
     r"|premiazko",  # euskera: "deialdia premiazkoa" = declaración de urgencia
@@ -192,23 +161,19 @@ _SIN_GRUPO_RE = re.compile(
 )
 
 _PROPUESTA_EJECUTIVA_RE = re.compile(r"^\s*[.\-]?\s*\d*[.\-]*\s*(?:propuesta|proposamena)\b", re.IGNORECASE)
-# Enmienda/modificación NUMERADA suelta a un artículo concreto de una
-# ordenanza en tramitación -- verificado contra el PDF (ver más abajo): el
-# texto disponible para estos puntos nunca incluye quién la presentó, solo
-# el número de enmienda y su contenido, así que no se le atribuye Equipo de
-# Gobierno por defecto (podría ser de cualquier grupo, o del propio
-# Gobierno) -- se deja como Desconocido.
+# Enmienda numerada a un artículo de una ordenanza en tramitación: el texto
+# no dice quién la presenta, así que queda como Desconocido en lugar de
+# atribuirla al Gobierno.
 _PROPUESTA_ENMIENDA_RE = re.compile(
     r"(?:propuesta|proposamena)\s*[,:]?\s+de\s+enmienda\b"
     r"|(?:enmienda|modificaci\s?[oó]n)\s*n\s?[uú]\s?mero",
     re.IGNORECASE,
 )
 
-# Otras aperturas institucionales sin grupo: cita legal ("El artículo 123 de
-# la Ley 7/1985..."), ratificación de un acuerdo de un Pleno anterior ("El
-# Excmo./Excelentísimo Ayuntamiento Pleno, en sesión celebrada..."), o un
-# acuerdo de la Junta de Gobierno citado directamente sin pasar por "Se da
-# cuenta de...". Mismo caso que _DA_CUENTA_RE, solo que con otra redacción.
+# Otros puntos del Gobierno sin "Se da cuenta de...": cita legal ("El artículo
+# 123 de la Ley 7/1985..."), ratificación de un acuerdo de un Pleno anterior
+# ("El Excmo. Ayuntamiento Pleno, en sesión celebrada...") o acuerdo de la
+# Junta de Gobierno.
 _LEGAL_EJECUTIVO_RE = re.compile(
     r"^\s*el\s+art[ií]culo\s+\d"
     r"|^\s*el\s+exc(?:m|elent[ií]sim)o\.?\s+ayuntamiento\s+pleno"
@@ -231,19 +196,14 @@ def extrae_grupo(topic: str, text: str = "") -> str:
         if _DA_CUENTA_EJECUTIVO_RE.search(candidato):
             return "EQUIPO DE GOBIERNO"
         return "Desconocido"
-    # Las tres comprobaciones de abajo usan canon_grupo(), no normaliza_grupo()
-    # directamente: normaliza_grupo() devuelve el texto crudo tal cual (sin
-    # mapear a "Desconocido") cuando no reconoce ningún grupo -- si aquí se
-    # aceptara ese texto crudo como "encontrado", una captura basura (p.ej.
-    # un fragmento de OCR roto como "m unicipal") cortaría la búsqueda antes
-    # de tiempo e impediría que los patrones siguientes (que sí habrían
-    # dado con el grupo correcto) llegaran a probarse. canon_grupo() sí
-    # distingue "es un grupo canónico real" de "no se reconoce nada".
+    # Se usa canon_grupo() y no normaliza_grupo(), que devuelve el texto tal cual
+    # si no reconoce el grupo: una captura sin sentido ("m unicipal") pararía la
+    # búsqueda antes de probar los patrones siguientes.
     for src in (topic or "", (text or "")[:600]):
         m = _GRUPO_RE.search(src)
         if m:
             raw = m.group(1).strip()
-            # Para conjuntas "PSE-EE, EH BILDU y PP" tomar solo el primero
+            # en las conjuntas ("PSE-EE, EH BILDU y PP") cuenta el primero
             raw = re.split(r"\s*[,y]\s+(?:EH|PP|PSE|EAJ|ELK|GOA|UDA)", raw)[0]
             g = canon_grupo(raw)
             if g != "Desconocido":
@@ -266,16 +226,11 @@ def extrae_grupo(topic: str, text: str = "") -> str:
             g = canon_grupo(m.group(1))
             if g != "Desconocido":
                 return g
-    # Último recurso: los puntos "Propuesta.../PROPOSAMENA..." que llegan
-    # hasta aquí sin que ningún patrón anterior encontrara un grupo son,
-    # verificado contra varias actas (presupuesto general, créditos
-    # adicionales, resolución de alegaciones, modificación de Estatutos...),
-    # acuerdos de la Junta de Gobierno elevados al Pleno para su aprobación
-    # -- la propia acta los agrupa bajo el epígrafe "PROPUESTAS-PROPOSAMENAK",
-    # distinto de "PROPOSICIONES" (que sí son de un grupo). Se excluye
-    # explícitamente "propuesta de enmienda" (una enmienda numerada suelta a
-    # un artículo, sin autor identificable en el texto disponible -- se deja
-    # como Desconocido, no se le atribuye el Gobierno por defecto).
+    # Último recurso: los puntos "Propuesta..." / "PROPOSAMENA..." sin grupo son
+    # acuerdos de la Junta de Gobierno elevados al Pleno (presupuestos, créditos,
+    # alegaciones, estatutos...); el acta los agrupa bajo "PROPUESTAS-PROPOSAMENAK",
+    # aparte de las "PROPOSICIONES" de los grupos. Las propuestas de enmienda
+    # quedan fuera (ver _PROPUESTA_ENMIENDA_RE).
     if _PROPUESTA_EJECUTIVA_RE.search(topic or "") and not _PROPUESTA_ENMIENDA_RE.search(topic or ""):
         return "EQUIPO DE GOBIERNO"
     if _LEGAL_EJECUTIVO_RE.search(topic or ""):
@@ -283,22 +238,17 @@ def extrae_grupo(topic: str, text: str = "") -> str:
     return "Desconocido"
 
 
-# Terminador común para las dos extracciones de abajo: coma, punto, el
-# carácter de viñeta suelto que deja el OCR de las actas ("�"), o alguna de
-# las palabras que suelen venir justo después del nombre del particular o
-# la asociación en este corpus ("mediante la cual...", "para pedir...",
-# "en la que...", "relativa a...", "denominada...", "en representación de").
+# Fin del nombre del particular o de la asociación: coma, punto, la viñeta que
+# deja el OCR ("�") o las palabras que suelen seguirle ("mediante la cual",
+# "para pedir", "relativa a", "en representación de"...).
 _TERM_PARTICULAR = (
     r"(?:\s*,|\.|�|\s+mediante|\s+para\s+(?:pedir|solicitar)"
     r"|\s+en\s+la\s+que|\s+relativa\s+a|\s+denominada"
     r"|\s+en\s+representaci[oó]n|\s+correspondiente|$)"
 )
-# (?-i:[A-ZÁÉÍÓÚÑ0-9]...): la primera letra tras "asociación/ampa/..." tiene
-# que ser mayúscula (nombre propio) -- si no, es porque el nombre real no
-# contenía esa palabra clave (p.ej. "Etxerat Elkartea", sin "asociación") y
-# esta regex habría saltado a una mención genérica posterior tipo "la
-# Asociación presentó escrito..." capturando un fragmento de frase, no un
-# nombre. Verificado con un caso real del corpus.
+# La primera letra del nombre tiene que ser mayúscula: así no se captura una
+# mención genérica ("la Asociación presentó escrito...") cuando el nombre real
+# no lleva la palabra clave ("Etxerat Elkartea").
 _PARTICULAR_ASOCIACION_RE = re.compile(
     rf"((?:asociaci[oó]n|ampa)\s+(?-i:[A-ZÁÉÍÓÚÑ0-9].{{1,68}}?)"
     rf"|comunidad\s+de\s+propietarios\s+(?-i:(?:de\s+)?[A-ZÁÉÍÓÚÑ0-9].{{1,68}}?)){_TERM_PARTICULAR}",
@@ -310,23 +260,16 @@ _PARTICULAR_PERSONA_RE = re.compile(
 )
 
 
-# Para proposiciones SIN grupo político (mecanismo de "proposición
-# ciudadana" del ROM): intenta identificar a quién la presentó de verdad
-# -- un particular ("don/doña X") o una asociación/AMPA/comunidad de
-# propietarios -- para que quede como dato consultable en el grafo en vez
-# de perderse dentro de "Desconocido". Devuelve (nombre, tipo) o None.
-# No se intenta con topics ya anonimizados en la propia fuente ("#...#",
-# redactado por privacidad antes de que llegara a este pipeline) ni se
-# inventa nada cuando el texto disponible no nombra a nadie.
+# Quién presenta una proposición sin grupo político (proposición ciudadana del
+# ROM): un particular ("don/doña X") o una asociación, AMPA o comunidad de
+# propietarios. Devuelve (nombre, tipo) o None. No devuelve nada si el texto
+# no nombra a nadie o si el nombre está anonimizado en la fuente ("#...#").
 def extrae_particular(topic: str):
     t = topic or ""
     m = _PARTICULAR_ASOCIACION_RE.search(t)
-    # "#" marca un dato ya anonimizado en la propia fuente (redactado por
-    # privacidad antes de este pipeline) -- se comprueba sobre el propio
-    # nombre capturado, no sobre todo el topic: es habitual que el nombre
-    # de la asociación (público) aparezca junto a la persona firmante
-    # (anonimizada) en el mismo punto, y descartar el topic entero perdería
-    # también el nombre público que sí se puede recuperar.
+    # "#" marca un dato anonimizado en la fuente. Se comprueba sobre el nombre
+    # capturado y no sobre todo el título, porque a menudo el nombre de la
+    # asociación es público y solo está anonimizada la persona que firma.
     if m and "#" not in m.group(1):
         return m.group(1).strip(), "organizacion"
     m = _PARTICULAR_PERSONA_RE.search(t)

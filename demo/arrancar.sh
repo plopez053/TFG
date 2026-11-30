@@ -12,4 +12,6 @@ if ! curl -s http://localhost:11434/api/tags >/dev/null; then
 fi
 
 export LLM_SOLO_NUBE=1
-exec .venv/bin/python -m chainlit run frontend/app.py --port "${PUERTO:-8000}"
+# entorno conda activo (conda activate tfg) o, si no, el .venv del proyecto
+if [ -n "$CONDA_PREFIX" ] && [ -x "$CONDA_PREFIX/bin/python" ]; then PY="$CONDA_PREFIX/bin/python"; else PY=.venv/bin/python; fi
+exec "$PY" -m chainlit run frontend/app.py --port "${PUERTO:-8000}"

@@ -22,7 +22,7 @@ from dataclasses import replace
 
 from comun.proveedores import GOOGLE_CLOUD_PROJECT, SOLO_NUBE
 from comun.rutas import DATA_PATH
-from grafo.consulta.consulta_directa import consulta_directa, forma
+from grafo.consulta.consulta_directa import _VOTO, consulta_directa, forma
 from grafo.consulta.generacion import (_fix_degenerate_groupby, _generar_y_ejecutar, _RESPUESTA_IRRECUPERABLE,
                                        _try_arm_g)
 from grafo.consulta.guardas import _sanitize_sparql
@@ -40,9 +40,12 @@ from grafo.consulta.recursos import _ejecutar, _llm_invoke, _load_graph, _PREFIX
 
 # Tamaño máximo de las filas y de la consulta en el prompt del narrador. El
 # plan gratuito de Groq rechaza (413) cualquier petición de más de 8.000
-# tokens por minuto: con 44 títulos largos se pasó y la narró el modelo local,
-# que entró en un bucle.
+# tokens por minuto, y entonces narra el modelo local, que con listados largos
+# puede entrar en bucle.
 NARRAR_MAX_CHARS_FILAS = 7000
+NARRAR_MAX_CHARS_TITULO = 400
+NARRAR_MAX_CHARS_RESUMEN = 400
+NARRAR_MAX_PROPS_CON_RESUMEN = 15
 NARRAR_MAX_CHARS_SPARQL = 2500
 
 
@@ -61,11 +64,10 @@ def _etiquetas_uris(g, uris: list) -> dict:
 
 
 # Filas tal como las ve el narrador. Una proposición se sustituye por su fecha
-# y título (antes se quitaba y el narrador no podía citar el asunto); las
-# demás URIs, por su etiqueta. Las filas de la misma proposición se fusionan
-# (con un OPTIONAL de temas salía una fila por tema, y el narrador las contaba
-# como ejemplos distintos). Se corta al llegar a NARRAR_MAX_CHARS_FILAS y se
-# dice cuántas se han omitido.
+# y título, para que el narrador pueda citar el asunto; las demás URIs, por su
+# etiqueta. Las filas de la misma proposición se fusionan (un OPTIONAL de temas
+# da una fila por tema, y el narrador las contaría como ejemplos distintos). Se
+# corta al llegar a NARRAR_MAX_CHARS_FILAS y se dice cuántas se han omitido.
 def _filas_para_narrar(g, rows: list, max_chars: int = 160) -> str:
     rows = [r for r in rows if isinstance(r, dict)]
     if not rows:
@@ -75,11 +77,25 @@ def _filas_para_narrar(g, rows: list, max_chars: int = 160) -> str:
                                if v.startswith("http://bilbao.tfg/") and not _PROP_URI_RE.match(v)))
     info = {}
     if props:
+        # grupo, resultado y (con pocas proposiciones) resumen: con el título solo, el LLM no sabe qué se pedía
+        con_resumen = len(props) <= NARRAR_MAX_PROPS_CON_RESUMEN
         q = _PREFIXES + f"""
-        SELECT ?p ?fecha ?titulo WHERE {{ VALUES ?p {{ {" ".join(f"<{u}>" for u in props)} }}
-          ?p bo:fecha ?fecha ; bo:tituloTopic ?titulo . }}"""
+        SELECT ?p ?fecha ?titulo (SAMPLE(?gl) AS ?grupo) (SAMPLE(?res) AS ?resultado) (SAMPLE(?rs) AS ?resumen)
+        WHERE {{ VALUES ?p {{ {" ".join(f"<{u}>" for u in props)} }}
+          ?p bo:fecha ?fecha ; bo:tituloTopic ?titulo .
+          OPTIONAL {{ ?p bo:presentadaPor ?g . OPTIONAL {{ ?g rdfs:label ?gl }} }}
+          OPTIONAL {{ ?p bo:tieneResultado ?res }}
+          OPTIONAL {{ ?p bo:resumen ?rs }}
+        }} GROUP BY ?p ?fecha ?titulo"""
         for row in g.query(q):
-            info[str(row.p)] = f"{row.fecha} — {str(row.titulo)[:max_chars]}"
+            partes = [f"{row.fecha} — {re.sub(r'\s+', ' ', str(row.titulo))[:NARRAR_MAX_CHARS_TITULO]}"]
+            if row.grupo:
+                partes.append(f"presentada por: {row.grupo}")
+            if row.resultado:
+                partes.append(f"resultado: {re.split(r'[/#]', str(row.resultado))[-1]}")
+            if con_resumen and row.resumen:
+                partes.append(f"resumen: {str(row.resumen)[:NARRAR_MAX_CHARS_RESUMEN]}")
+            info[str(row.p)] = " | ".join(partes)
     etiquetas = _etiquetas_uris(g, otras)
 
     def legible(v):
@@ -115,7 +131,7 @@ def _filas_para_narrar(g, rows: list, max_chars: int = 160) -> str:
 
 
 # Quita las líneas repetidas de una narración en bucle (el modelo local, sin
-# límite de repetición, repitió la misma viñeta cientos de veces).
+# límite de repetición, puede repetir la misma viñeta cientos de veces).
 def _quitar_bucles(texto: str) -> str:
     vistas, out = set(), []
     for linea in texto.split("\n"):
@@ -150,12 +166,34 @@ def _augment_ratios(rows: list, pregunta: str) -> str:
             + "\n".join(out)) if out else ""
 
 
+# recuento desglosado (por grupo, tema, año...): la suma de las filas y si están
+# todas se calculan en código, porque el LLM suma mal y, si ve un LIMIT, supone
+# que puede haber más filas aunque la consulta las haya devuelto todas
+def _augment_totales(rows: list, sparql: str) -> str:
+    if len(rows) < 2 or not all(isinstance(r, dict) for r in rows):
+        return ""
+    numericas = [k for k in rows[0]
+                 if all(isinstance(r.get(k), str) and re.fullmatch(r"\d+", r[k]) for r in rows)
+                 and not re.match(r"(?:anio|ano|year|fecha|mes|orden)", k.lower())]
+    if len(numericas) != 1:
+        return ""
+    col = numericas[0]
+    limite = re.search(r"\bLIMIT\s+(\d+)\s*$", sparql.strip(), re.I)
+    if limite and len(rows) >= int(limite.group(1)):
+        return (f"\nNOTA: la consulta trae solo las {len(rows)} primeras filas (LIMIT {limite.group(1)}): "
+                "no hay un total del conjunto. No sumes las filas.")
+    total = sum(int(r[col]) for r in rows)
+    return (f"\nTOTAL YA CALCULADO: la consulta ha devuelto TODAS las filas ({len(rows)}, no hay más); "
+            f"la suma de la columna {col} es {total}. Si das un total o un porcentaje sobre el conjunto, usa "
+            "exactamente este total; no hagas otras sumas.")
+
+
 ANSWER_PROMPT = """Eres un analista político experto en el Ayuntamiento de Bilbao.
 Basándote ÚNICAMENTE en los datos del grafo que te proporciono, genera una respuesta en español que sea:
 - Narrativa y clara: no solo números, explica qué significan
 - Precisa: cita las cifras exactas del grafo
 - Contextual: si hay datos temporales, describe la evolución; si hay varios grupos, compáralos
-- Completa: menciona los casos más destacados y cualquier patrón interesante
+- Completa: menciona los casos más destacados
 
 REGLA CRÍTICA: si los datos están vacíos ("sin resultados en el grafo"), responde honestamente que
 no se encontraron datos para esa consulta. NUNCA inventes cifras hipotéticas ni pongas ejemplos
@@ -195,8 +233,9 @@ no se enlazaron en el SPARQL (variable sin usar en el WHERE). El número sigue s
 es la respuesta. Solo trata una pregunta como "sin datos" si TODAS las filas están vacías o
 si la lista de filas está vacía del todo — nunca por ver "None" en una columna aislada.
 
-REGLA CRÍTICA sobre LIMIT: si la consulta SPARQL de abajo termina en "LIMIT N", las filas
-que ves son SOLO las N primeras de un ranking, NO todas. NUNCA digas que suman "el total",
+REGLA CRÍTICA sobre LIMIT: si la consulta SPARQL de abajo termina en "LIMIT N" y en los datos
+hay N filas, son SOLO las N primeras de un ranking, NO todas (si hay menos de N, son todas: lo
+indica la nota TOTAL YA CALCULADO). NUNCA digas que suman "el total",
 "la totalidad", "todas las proposiciones del tema" ni "no hay más grupos/años relevantes":
 hay más filas que la consulta no ha traído. Describe solo lo que ves ("los 3 grupos que
 más han presentado son...") sin afirmar nada sobre el resto.
@@ -204,7 +243,14 @@ más han presentado son...") sin afirmar nada sobre el resto.
 REGLA CRÍTICA sobre aritmética: NO calcules restas de años, porcentajes ni sumas que no
 estén ya en los datos, salvo que la pregunta lo pida explícitamente y los números necesarios
 estén los dos en las filas. Si mencionas dos años (p.ej. 2019 y 2022), NO añadas "X años
-después" — limítate a nombrar los años. Un cálculo mental mal hecho es una alucinación.
+después" — limítate a nombrar los años. NUNCA sumes filas ni calcules porcentajes sobre el
+conjunto por tu cuenta: si hace falta un total, usa solo el TOTAL YA CALCULADO de los datos.
+Un cálculo mental mal hecho es una alucinación.
+
+REGLA CRÍTICA sobre causas: el grafo solo dice CUÁNTAS, no POR QUÉ. Al describir una evolución
+o una diferencia entre grupos, NO la atribuyas a causas que no estén en los datos (pandemia,
+elecciones, mayorías, cambios de gobierno, crisis...): describe solo las cifras. Si la
+pregunta no pide causas, no hables de causas (tampoco para decir que no constan).
 
 CONSULTA SPARQL YA EJECUTADA (para que entiendas qué significan las filas, no para repetirla):
 {sparql}
@@ -223,7 +269,7 @@ _PROP_URI_RE = re.compile(r'^http://bilbao\.tfg/resource/prop_[0-9a-f]+$')
 
 # Datos de cita (fecha, página, PDF, título) de las proposiciones que aparecen
 # en las filas, en una sola consulta. Un agregado puro (COUNT/GROUP BY sin ?p)
-# no trae ninguna proposición que citar y devuelve [] (memoria 2.10).
+# no trae ninguna proposición que citar y devuelve [].
 def graph_sources(rows: list, limit: int = 15) -> list:
     uris = []
     seen = set()
@@ -280,8 +326,8 @@ def _valor(x):
 
 # Todas las votaciones que el acta registra de cada proposición de las filas
 # (bo:Votacion): la de cada enmienda y la del punto, con su resultado y el voto
-# de cada grupo. Antes el narrador solo veía una votación por punto, a veces la
-# de una enmienda.
+# de cada grupo. Con una sola votación por punto, el narrador podría tomar la de
+# una enmienda por la de la proposición.
 def _votaciones_del_acta(g, rows) -> str:
     props = list(dict.fromkeys(str(r.get("p")) for r in rows if r.get("p")))[:5]
     if not props:
@@ -409,18 +455,20 @@ _RESPUESTA_FUERA_DE_ALCANCE = {
     "asistencia": ("El grafo no guarda la asistencia de los concejales a los plenos, así que no "
                    "puedo decir quién ha faltado más. Solo registra quién presenta, interviene y "
                    "vota cada proposición, y no votar no equivale a haber faltado."),
+    "otra_institucion": ("El grafo solo contiene las actas del Pleno del Ayuntamiento de Bilbao. No recoge lo "
+                         "que deciden otras instituciones (Juntas Generales, Parlamento, Diputación), otros "
+                         "ayuntamientos ni la Junta de Gobierno Local, así que no consta."),
 }
 
 
 # Consulta montada sin LLM a partir del análisis (consulta_directa.py), ya
 # saneada, ejecutada y comprobada con la cobertura; None si la pregunta no
 # encaja en sus formas o algo falla, y entonces siguen las plantillas / el LLM.
-def _consulta_directa_ejecutada(g, pregunta: str, analisis, verbose: bool):
+def _consulta_directa_ejecutada(g, pregunta: str, analisis, verbose: bool, listado: bool = False):
     # los temas que ya están dentro del asunto no van como filtro aparte
     if analisis.temas_absorbidos:
         analisis = replace(analisis, temas=[t for t in analisis.temas if t not in analisis.temas_absorbidos])
-    # "¿qué barrio ha tenido más...?": "barrio" es la agrupación, no el tema
-    # barrios (en la sexta evaluación se filtró por él y salió 1 por entidad)
+    # "¿qué barrio ha tenido más...?": "barrio" es la agrupación, no el tema barrios
     if forma(_norm_q(pregunta)) in ("ranking_barrio", "ranking_distrito"):
         analisis = replace(analisis, temas=[t for t in analisis.temas if not re.match(r"barrio|distrito", t[1])])
     props, criterio = None, ""
@@ -438,30 +486,28 @@ def _consulta_directa_ejecutada(g, pregunta: str, analisis, verbose: bool):
         props = buscar(grupos)
         # Ninguna contiene todas las palabras: se relaja a las imprescindibles
         # que marcó el LLM ("hermanamiento con alguna ciudad extranjera" ->
-        # hermanamiento), en todas las formas, y se dice en "criterio". Antes se
-        # relajaba a la palabra menos frecuente ("extranjera", "renfe").
+        # hermanamiento), en todas las formas, y se dice en "criterio".
         clave = [[_raiz(w) for w in c] for c in getattr(analisis, "asunto_clave", []) if c]
         # (no en votaciones: "¿qué grupo votó en contra de la ordenanza de
-        # civismo?" pide el voto de algo concreto; relajar a "civismo" dio los
+        # civismo?" pide el voto de algo concreto; relajar a "civismo" daría los
         # votos de otras proposiciones como si fueran los de esa ordenanza)
         if not props and clave and clave != grupos and forma(_norm_q(pregunta)) != "votos":
             props = buscar(clave)
             if props:
                 criterio = (f"ninguna proposición contiene a la vez {', '.join(r for gr in grupos for r in gr)}; "
                             f"se buscan las que contienen {' / '.join(' + '.join(c) for c in clave)}")
-        # en "¿se ha hablado alguna vez de X?" la respuesta ES si existe esa
-        # combinación: no se relaja (con "plaga de ratas en el Casco Viejo" se
-        # listaban proposiciones cualesquiera del Casco Viejo)
+        # en "¿se ha hablado alguna vez de X?" la respuesta es si existe esa
+        # combinación: no se relaja ("plaga de ratas en el Casco Viejo" no es
+        # cualquier proposición del Casco Viejo)
         if not props and forma(_norm_q(pregunta)) != "existe":
             # Ninguna contiene todas las palabras a la vez ("el Orgullo LGTBI":
             # hay 15 sobre LGTBI, ninguna dice "orgullo"). Se busca por la más
             # específica (un nombre propio si lo hay, si no la menos frecuente)
-            # y se le dice al narrador en la columna "criterio": antes se
-            # ensanchaba la búsqueda sin avisar.
+            # y se le dice al narrador en la columna "criterio".
             propios = {_raiz(w) for w in analisis.nombres_propios}
             cuenta = {r: len(_props_asunto(g, [[r]])) for grupo in grupos for r in grupo}
             # solo hacia un nombre propio o una palabra rara (< 1 %): relajar
-            # hacia "instalación" devolvía cualquier instalación
+            # hacia "instalación" devolvería cualquier instalación
             total = len(_indice_asunto(g))
             validas = [r for r, n in cuenta.items() if n and (r in propios or n <= 0.01 * total)]
             if validas and len(cuenta) > 1 and not clave:
@@ -478,7 +524,7 @@ def _consulta_directa_ejecutada(g, pregunta: str, analisis, verbose: bool):
                 criterio = (f"ninguna proposición del tema contiene {', '.join(cuenta)}; "
                             "se cuentan todas las del tema")
                 sparql = consulta_directa(pregunta, replace(analisis, asunto=[], asunto_raices=[],
-                                                            asunto_grupos=[]), None, criterio)
+                                                            asunto_grupos=[]), None, criterio, listado=listado)
                 return _ejecutar_directa(g, pregunta, analisis, sparql, verbose)
     if analisis.asunto_temas:
         # se suman las proposiciones de los temas que son alternativas del asunto
@@ -494,7 +540,7 @@ def _consulta_directa_ejecutada(g, pregunta: str, analisis, verbose: bool):
                 + (f" y las que contienen {' / '.join(' + '.join(gr) for gr in analisis.asunto_grupos)}"
                    if analisis.asunto_raices else ""))
         criterio = f"{criterio}; {suma}" if criterio else suma
-    sparql = consulta_directa(pregunta, analisis, props, criterio)
+    sparql = consulta_directa(pregunta, analisis, props, criterio, listado=listado)
     return _ejecutar_directa(g, pregunta, analisis, sparql, verbose)
 
 
@@ -523,7 +569,7 @@ def _ejecutar_directa(g, pregunta: str, analisis, sparql, verbose: bool):
 # sparql_provider: "ollama" (qwen3:8b, local; por defecto) o "groq"
 # (gpt-oss-120b) para GENERAR la SPARQL. La narración usa siempre Groq.
 _FORMAS_SIN_ASUNTO = ("existe", "ultima", "contenido", "lista", "votos", "conteo", "ranking_grupo", "ranking_anio",
-                 "desglose_grupo")
+                 "desglose_grupo", "desglose_anio")
 _RESPUESTA_NO_FIABLE = ("No he podido montar sobre el grafo una consulta que responda a todo lo que pides "
                         "(no he podido filtrar por: {faltan}), así que prefiero no darte cifras que no respondan "
                         "a la pregunta. Prueba a reformularla o usa el perfil RAG Vectorial.")
@@ -593,18 +639,17 @@ def _responder(pregunta: str, verbose=True, sparql_provider: str = "ollama") -> 
         sparql, rows = armg
     else:
         # un asunto que no está en ninguna proposición del grafo: el LLM solo
-        # podría filtrar por otra cosa (en la cuarta evaluación, "noria" ->
-        # cualquier título con "Arenal"); se responde que no consta
+        # podría filtrar por otra cosa ("noria" -> cualquier título con
+        # "Arenal"); se responde que no consta
         if hay_asunto and not _hay_props_asunto(g, analisis):
             return _no_consta("", "Ninguna proposición del grafo trata ni menciona el asunto.")
         sparql, rows, error, faltan = _generar_y_ejecutar(g, pregunta, sparql_provider, verbose, analisis)
         # Segunda opinión: si el modelo local no llega a una consulta válida
         # (error) o completa (le falta algo de la pregunta), se repite el
         # proceso con Gemini y se usa su consulta si esa sí es válida y
-        # completa. NO se hace cuando la consulta local es completa pero da 0
-        # filas: en la tercera evaluación, "preferir la que devuelve filas"
-        # sustituyó respuestas honestas ("no consta") por consultas laxas (OR
-        # entre palabras) que sí devolvían filas, y todas eran falsas.
+        # completa. No se hace cuando la consulta local es completa pero da 0
+        # filas: buscar una consulta que devuelva filas acaba en consultas laxas
+        # (OR entre palabras) y en respuestas falsas en lugar de "no consta".
         dudosa = error is not None or bool(faltan)
         if dudosa and sparql_provider != "gemini" and GOOGLE_CLOUD_PROJECT:
             if verbose:
@@ -621,10 +666,9 @@ def _responder(pregunta: str, verbose=True, sparql_provider: str = "ollama") -> 
             if verbose:
                 print(f"[!] SPARQL irrecuperable tras 3 intentos: {error}", flush=True)
             return {"sparql": sparql, "rows": [], "answer": _RESPUESTA_IRRECUPERABLE}
-        # La consulta del LLM no filtra algo que pide la pregunta: ya no se
-        # narran sus filas con un aviso. En las evaluaciones independientes el
-        # narrador acababa presentándolas como la respuesta (5 de las 6 falsas
-        # de la cuarta venían de aquí).
+        # La consulta del LLM no filtra algo que pide la pregunta: no se narran
+        # sus filas, porque el narrador acabaría presentándolas como la respuesta
+        # aunque llevaran un aviso.
         if faltan:
             if verbose:
                 print(f"[!] Consulta del LLM incompleta ({'; '.join(faltan)}): no se usa", flush=True)
@@ -636,6 +680,7 @@ def _responder(pregunta: str, verbose=True, sparql_provider: str = "ollama") -> 
     rows = _fix_degenerate_groupby(rows, sparql)
     filas = _filas_para_narrar(g, rows)
     filas += _augment_ratios(rows, pregunta)
+    filas += _augment_totales(rows, sparql)
     if directa:
         if f_q == "contenido" and rows and "resumen" in rows[0]:
             filas += ("\nNOTA: cada fila es una intervención de un orador en un punto: resumen de lo que dice y su "
@@ -660,8 +705,8 @@ def _responder(pregunta: str, verbose=True, sparql_provider: str = "ollama") -> 
             filas += _votaciones_del_acta(g, rows)
         elif f_q == "ultima" and any(r.get("relacion") == "trata" for r in rows) \
                 and any(r.get("relacion") == "menciona" for r in rows):
-            # en la octava evaluación se encabezó con una proposición sobre el tranvía que solo
-            # nombraba Zabalburu, como si fuera "la última vez que se habló de la plaza"
+            # sin esta nota, el narrador puede encabezar con una proposición que solo menciona el
+            # asunto (una del tranvía que nombra Zabalburu, como "la última vez que se habló de la plaza")
             filas += ("\nNOTA: hay filas que TRATAN del asunto y filas que solo lo MENCIONAN. Responde primero con "
                       "la fecha de la última proposición que lo trata (es la respuesta a la pregunta) y después, "
                       "aparte, la mención más reciente, diciendo de qué trataba esa proposición.")
@@ -669,9 +714,9 @@ def _responder(pregunta: str, verbose=True, sparql_provider: str = "ollama") -> 
             filas += "\nNOTA: ninguna proposición del grafo trata ni menciona ese asunto: la respuesta es que no consta."
         if analisis.fecha and not rows:
             filas += _nota_fecha_sin_pleno(g, analisis.fecha)
-        # búsqueda relajada: la consulta no pudo exigir todas las palabras del asunto. En la octava
-        # evaluación, "¿se ha mencionado la pintura de pasos de cebra en tres dimensiones?" se
-        # respondió "sí" con una proposición de pasos de cebra, pese a ver este mismo criterio
+        # búsqueda relajada: la consulta no pudo exigir todas las palabras del asunto, y el narrador
+        # tiende a responder "sí" con lo más parecido ("pasos de cebra en tres dimensiones" -> una
+        # proposición de pasos de cebra)
         relajado = next((str(r["criterio"]) for r in rows
                          if str(r.get("criterio", "")).startswith("ninguna proposición contiene a la vez")), "")
         if relajado:
@@ -679,6 +724,11 @@ def _responder(pregunta: str, verbose=True, sparql_provider: str = "ollama") -> 
                       "sin rodeos, que no consta nada que reúna todo el asunto (nombra las palabras que no aparecen) "
                       "y presenta después las filas aparte, como lo más cercano que hay, sin decir que traten de lo "
                       "que se pregunta ni responder 'sí' a la pregunta original.")
+    # pregunta por un voto que no tiene la forma "votos" ("¿qué votó el PNV en...?") o cuya consulta
+    # escribió el LLM: también se dan las votaciones del acta, para distinguir enmienda y proposición
+    if "VOTACIONES DEL ACTA" not in filas and _VOTO.search(_norm_q(pregunta)) \
+            and 0 < len({r.get("p") for r in rows if r.get("p")}) <= 5:
+        filas += _votaciones_del_acta(g, rows)
     if verbose:
         print(f"[FILAS] {len(rows)}")
 

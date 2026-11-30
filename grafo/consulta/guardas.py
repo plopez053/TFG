@@ -287,7 +287,7 @@ def _expresiones_filter(sparql: str) -> list:
 
 
 # Variables usadas en un FILTER que no aparecen en ningún triple, BIND ni
-# VALUES: el filtro descarta todas las filas sin dar error (visto con
+# VALUES: el filtro descarta todas las filas sin dar error (p. ej.
 # "FILTER(?anio >= 2019 && ...)" sin "?p bo:anio ?anio").
 def _variables_sin_enlazar(sparql: str) -> list:
     m_where = re.search(r"\bWHERE\s*\{", sparql, re.I)
@@ -323,9 +323,9 @@ def _etiquetas_tema(g) -> dict:
     return _ETIQUETAS_TEMA
 
 
-# REGEX sobre skos:prefLabel que no casa con NINGUNA etiqueta principal del
+# REGEX sobre skos:prefLabel que no casa con ninguna etiqueta principal del
 # grafo: la consulta devolverá 0 aunque haya proposiciones sobre el asunto.
-# Pasaba con "zona de bajas emisiones", que es un sinónimo (altLabel) del tema
+# Ocurre con los sinónimos: "zona de bajas emisiones" es un altLabel del tema
 # t_calidad_aire, no la etiqueta de un tema. Devuelve (patrón, sinónimo de).
 def _temas_inexistentes(g, sparql: str) -> list:
     vars_pref = set(re.findall(r"skos:prefLabel\s+\?(\w+)", sparql))
@@ -384,12 +384,12 @@ def _clean_sparql(txt: str) -> str:
     # (PREFIX bo: <http://example.org/...> -> 0 resultados en silencio). Vale
     # cualquier nombre de prefijo, también mal escrito ("PREFIX sk. <...>").
     txt = re.sub(r"(?im)^\s*PREFIX\b[^<\n]*<[^>]*>\s*\.?\s*$\n?", "", txt)
-    # Cortar la prosa que el LLM a veces añade DESPUÉS de la consulta ("Esta
-    # consulta filtra...", "### Explicación:") pese a pedirle "solo SPARQL":
-    # rompía g.query() con "Expected end of text". Se recorre contando llaves y
+    # Cortar la prosa que el LLM a veces añade después de la consulta ("Esta
+    # consulta filtra...", "### Explicación:") aunque se le pide solo SPARQL:
+    # g.query() falla con "Expected end of text". Se recorre contando llaves y
     # se corta cuando la profundidad vuelve a 0 (fin del patrón WHERE) + los
-    # modificadores de solución que sigan. Contar llaves —y no rfind('}')—
-    # porque la prosa suele CITAR trozos de la consulta, con sus '}' incluidos.
+    # modificadores de solución que sigan. Se cuentan llaves, y no rfind('}'),
+    # porque la prosa suele citar trozos de la consulta, con sus '}' incluidos.
     depth, seen_open = 0, False
     for i, ch in enumerate(txt):
         if ch == "{":
@@ -409,7 +409,7 @@ def _clean_sparql(txt: str) -> str:
 
 # --- capa de alias: invenciones sistemáticas del LLM -> patrón real del grafo ---
 # (entidades, personas o grupos puestos como URI en vez de resolverse con
-# rdfs:label + REGEX; ver ESTUDIO_SPARQL_LOCAL.md, fases 1-2)
+# rdfs:label + REGEX)
 _ALIAS_GRUPOS = {
     "pp": "grupo_pp", "partidopopular": "grupo_pp",
     "ehbildu": "grupo_eh_bildu", "bildu": "grupo_eh_bildu", "ehb": "grupo_eh_bildu",
@@ -479,7 +479,7 @@ def _alias_rewrite(sparql: str) -> str:
     # tema con prefijo bo: -> br: (bo:t_euskera -> br:t_euskera)
     s = re.sub(r"\bbo:(t_[a-z_]+)\b", r"br:\1", s)
 
-    # grupo con URI no canonica: br:EHBildu / br:EH_Bildu -> br:grupo_eh_bildu
+    # grupo con URI no canónica: br:EHBildu / br:EH_Bildu -> br:grupo_eh_bildu
     s = re.sub(r"\bbr:([A-Za-z][A-Za-z_]*)\b", lambda m: (
         _alias_canon_grupo(m.group(1)) or m.group(0)) if re.sub(r"[^a-z0-9]", "", m.group(1).lower()) in _ALIAS_GRUPOS else m.group(0), s)
 
@@ -500,7 +500,7 @@ def _alias_rewrite(sparql: str) -> str:
         return _alias_tail(body, pre, m.group(4))
     s = re.sub(r"(\?\w+)\s+bo:(" + "|".join(_ALIAS_VOTO_PERSONA) + r")\s+br:([A-Za-z_]\w*)\s*([;.])", _per, s)
 
-    # voto de GRUPO con un br:<algo> que NO es un grupo canonico -> es persona
+    # voto de GRUPO con un br:<algo> que NO es un grupo canónico -> es persona
     s = re.sub(r"(\?\w+)\s+bo:(votoAFavorDe|votoEnContraDe|seAbstuvo)\s+br:(?!grupo_)([A-Za-z_]\w*)\s*([;.])",
                _alias_per_grp, s)
 
@@ -573,7 +573,7 @@ def _g_join_label(sparql: str, pregunta: str) -> str:
 
 # 2b. Ratio con dos variables "a bo:Proposicion" sin vincular: el subconjunto
 #     deja de filtrarse por las condiciones del total ("movilidad de EH Bildu
-#     rechazadas" daba 74 en vez de 15). Se reescribe como OPTIONAL + BIND si
+#     rechazadas" da 74 en vez de 15). Se reescribe como OPTIONAL + BIND si
 #     comparten alguna condición; si no, son dos conteos independientes.
 def _g_ratio_sin_vincular(sparql: str, pregunta: str) -> str:
     try:
@@ -873,7 +873,7 @@ def _g_fecha_barras(sparql: str, pregunta: str) -> str:
 
 # 16. bo:fechaISO es xsd:date: comparada con un literal sin tipo
 #     (FILTER(?d >= "2023-06-15")) da falso en todas las filas, sin error, y
-#     cualquier rango de fechas devolvía 0. Se tipa el literal.
+#     cualquier rango de fechas devuelve 0. Se tipa el literal.
 def _g_fecha_iso_tipada(sparql: str, pregunta: str) -> str:
     for v in set(re.findall(r"bo:fechaISO\s+\?(\w+)", sparql)):
         sparql = re.sub(rf'(\?{v}\s*(?:>=|<=|!=|=|>|<)\s*)"(\d{{4}}-\d{{2}}-\d{{2}})"(?!\^\^)',

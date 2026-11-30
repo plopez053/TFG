@@ -40,6 +40,14 @@ GEMINI_LOCATION = "global"
 
 OLLAMA_URL = "http://localhost:11434"
 
+# Tiempo máximo de cada llamada: sin él, una conexión colgada deja la pregunta
+# esperando indefinidamente. Al vencer, responde el siguiente proveedor.
+GROQ_TIMEOUT_S = 60
+GEMINI_TIMEOUT_S = 90
+# Groq sin reintentos: con su límite de 8000 tokens por minuto, el cliente
+# esperaría decenas de segundos antes de reintentar; es más rápido pasar a Gemini
+GROQ_MAX_RETRIES = 0
+
 
 # --- LLM ---
 
@@ -50,7 +58,7 @@ def build_gemini(max_tokens: int = 8192):
     from langchain_google_genai import ChatGoogleGenerativeAI
     return ChatGoogleGenerativeAI(model=LLM_MODEL_GEMINI, temperature=0, vertexai=True,
                                   project=GOOGLE_CLOUD_PROJECT, location=GEMINI_LOCATION,
-                                  max_output_tokens=max_tokens)
+                                  max_output_tokens=max_tokens, timeout=GEMINI_TIMEOUT_S, max_retries=2)
 
 
 # Texto de la respuesta de un LLM: Gemini devuelve una lista de partes
@@ -130,9 +138,10 @@ class LLMProvider:
             return None
         try:
             from langchain_groq import ChatGroq
-            # sin reasoning_effort bajo, gpt-oss-120b puede gastar todo el límite de salida razonando y devolver la respuesta vacia
+            # sin reasoning_effort bajo, gpt-oss-120b puede gastar todo el límite de salida razonando y devolver la respuesta vacía
             llm = ChatGroq(model=model, temperature=0, api_key=GROQ_API_KEY,
-                          max_tokens=8192, reasoning_effort="low")
+                          max_tokens=8192, reasoning_effort="low", timeout=GROQ_TIMEOUT_S,
+                          max_retries=GROQ_MAX_RETRIES)
             if self._verbose:
                 print(f"[+] LLM disponible: Groq ({model})", flush=True)
             return (f"Groq/{model}", llm)

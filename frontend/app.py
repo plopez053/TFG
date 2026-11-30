@@ -4,11 +4,13 @@ Interfaz Chainlit del chatbot de las actas del Pleno de Bilbao.
   1. Arranque: parche de sniffio, ruta /acta para servir los PDF y precarga de los motores
   2. Configuración del chat: perfiles, preguntas de ejemplo e inicio de sesión
   3. Respuesta a cada mensaje, según el perfil: RAG vectorial o GraphRAG
+  4. Listados de proposiciones y resumen (vectorial) o ficha (grafo) de una de ellas
 """
 import sys
 import os
 import asyncio
 import re
+import threading
 
 # Python 3.14 + sniffio: current_task() devuelve None en algunos contextos ASGI
 # aunque haya un bucle en marcha, y anyio lanza NoEventLoopError
@@ -42,6 +44,9 @@ from vectorial.generacion import componer_respuesta  # noqa: E402
 from vectorial.pipeline import get_rag  # noqa: E402
 from grafo.consulta.recursos import _load_graph as _load_rdf_graph  # noqa: E402
 from grafo.consulta.respuesta import graph_answer as _graph_answer  # noqa: E402
+from comun import intencion  # noqa: E402
+from vectorial import listado as listado_vec  # noqa: E402
+from grafo.consulta import ficha as ficha_grafo  # noqa: E402
 
 PERFIL_VECTORIAL = "RAG Vectorial"
 PERFIL_GRAPHRAG = "GraphRAG (SPARQL)"
@@ -78,10 +83,79 @@ print("[*] Pre-cargando el grafo RDF (GraphRAG)...")
 _load_rdf_graph()
 print("[+] Grafo RDF listo.")
 
+# índices de los listados, en segundo plano: no retrasan el arranque
+listado_vec.precargar(_rag)
+threading.Thread(target=ficha_grafo.precargar, daemon=True).start()
+
 
 # =============================================================================
 # 2. Configuración del chat
 # =============================================================================
+
+# Preguntas de ejemplo de cada perfil. Van dentro de cada cl.ChatProfile
+# porque en Chainlit 2.x la función de @cl.set_starters no recibe el perfil.
+STARTERS_GRAPHRAG = [
+    cl.Starter(
+        label="Vivienda: propuestas por grupo",
+        message="¿Cuántas proposiciones sobre vivienda ha presentado cada grupo?",
+    ),
+    cl.Starter(
+        label="Grandes tenedores: detalle",
+        message="Hazme el detalle de la propuesta sobre los grandes tenedores del 29-01-2026",
+    ),
+    cl.Starter(
+        label="Servicios sociales por grupo",
+        message="¿Cuántas proposiciones sobre servicios sociales ha presentado cada grupo?",
+    ),
+    cl.Starter(
+        label="Personas mayores por grupo",
+        message="¿Cuántas proposiciones sobre personas mayores ha presentado cada grupo?",
+    ),
+    cl.Starter(
+        label="Comercio: propuestas por grupo",
+        message="¿Cuántas proposiciones sobre comercio ha presentado cada grupo?",
+    ),
+    cl.Starter(
+        label="Hostelería: propuestas por grupo",
+        message="¿Cuántas proposiciones sobre hostelería ha presentado cada grupo?",
+    ),
+    cl.Starter(
+        label="Detalle de una propuesta",
+        message="Hazme la ficha de la propuesta sobre Betolaza del 31-10-2013",
+    ),
+]
+
+STARTERS_VECTORIAL = [
+    cl.Starter(
+        label="Pleno del 29-01-2026",
+        message="¿Qué ocurrió en el pleno del 29-01-2026?",
+    ),
+    cl.Starter(
+        label="Grandes tenedores: propuesta y votación",
+        message="¿Qué propuso EH Bildu sobre los grandes tenedores el 29-01-2026 y cómo se votó?",
+    ),
+    cl.Starter(
+        label="Un pleno concreto",
+        message="¿Qué ocurrió en el pleno del 26-01-2023?",
+    ),
+    cl.Starter(
+        label="Propuestas sobre vivienda",
+        message="¿Qué propuestas sobre vivienda ha habido?",
+    ),
+    cl.Starter(
+        label="Grandes tenedores, en cifras",
+        message="Hazme un resumen de la propuesta sobre los grandes tenedores del 29-01-2026",
+    ),
+    cl.Starter(
+        label="Argumentos sobre vivienda",
+        message="¿Qué argumentos han dado los distintos grupos políticos en los debates sobre vivienda social?",
+    ),
+    cl.Starter(
+        label="Datos sobre la vivienda",
+        message="¿Qué datos sobre la situación de la vivienda en Bilbao se han dado en el Pleno?",
+    ),
+]
+
 
 @cl.set_chat_profiles
 async def set_chat_profiles():
@@ -92,6 +166,7 @@ async def set_chat_profiles():
                 "Busca en el texto de las actas.\n\n"
                 "Mejor para preguntas abiertas: qué se debatió, propuestas y argumentos."
             ),
+            starters=STARTERS_VECTORIAL,
         ),
         cl.ChatProfile(
             name=PERFIL_GRAPHRAG,
@@ -99,48 +174,7 @@ async def set_chat_profiles():
                 "Consulta el grafo de proposiciones.\n\n"
                 "Mejor para números: cuántas proposiciones, rankings por grupo, tema o año."
             ),
-        ),
-    ]
-
-
-# preguntas de ejemplo al abrir el chat, distintas para cada perfil
-@cl.set_starters
-async def set_starters(chat_profile: str):
-    if chat_profile == PERFIL_GRAPHRAG:
-        return [
-            cl.Starter(
-                label="Ranking por grupo político",
-                message="¿Qué grupo político ha presentado más proposiciones en el Pleno de Bilbao?",
-            ),
-            cl.Starter(
-                label="Propuestas aprobadas por año",
-                message="¿Cuántas proposiciones se aprobaron cada año entre 2015 y 2024?",
-            ),
-            cl.Starter(
-                label="Temas más debatidos",
-                message="¿Cuáles son los 10 temas sobre los que más proposiciones se han presentado en el Pleno?",
-            ),
-            cl.Starter(
-                label="Actividad de un grupo",
-                message="¿Cuántas proposiciones presentó EH Bildu en 2023 y cuántas se aprobaron?",
-            ),
-        ]
-    return [
-        cl.Starter(
-            label="Turismo e impacto en la ciudad",
-            message="¿Qué debates ha habido en el Pleno de Bilbao sobre el turismo, su regulación y su impacto en la ciudad?",
-        ),
-        cl.Starter(
-            label="Argumentos sobre vivienda",
-            message="¿Qué argumentos han dado los distintos grupos políticos en los debates sobre vivienda social?",
-        ),
-        cl.Starter(
-            label="Movilidad sostenible",
-            message="¿Qué propuestas y acuerdos sobre movilidad sostenible y transporte público se han debatido en los plenos?",
-        ),
-        cl.Starter(
-            label="Debate presupuesto 2024",
-            message="¿Qué se debatió y argumentó en torno al presupuesto municipal de Bilbao en 2024?",
+            starters=STARTERS_GRAPHRAG,
         ),
     ]
 
@@ -162,7 +196,10 @@ async def on_message(message: cl.Message):
     question = message.content.strip()
     if not question:
         return
-    if cl.user_session.get("mode") == "graphrag":
+    modo = cl.user_session.get("mode")
+    if await responder_listados(question, modo):
+        return
+    if modo == "graphrag":
         await responder_graphrag(question)
     else:
         await responder_vectorial(question, cl.user_session.get("rag"))
@@ -214,3 +251,121 @@ async def responder_graphrag(question: str):
     )
     await cl.Message(content=result.get("answer", "(sin respuesta)"), elements=[sparql_element]).send()
 
+
+
+# =============================================================================
+# 4. Listados y detalle de una proposición
+# =============================================================================
+# Una pregunta general sobre un tema ("¿qué propuestas sobre vivienda ha
+# habido?") lista todas las proposiciones, de 25 en 25. Después se elige una
+# por su número o pidiéndola ("resumen de la propuesta sobre X del 26-01-2023").
+# En el vectorial se resume su debate (cifras, posturas, enmiendas); en el
+# grafo se muestra su ficha y sus conexiones. Los demás mensajes los responde
+# el sistema del perfil.
+
+# devuelve True si el mensaje era de listados y ya está respondido
+async def responder_listados(question: str, modo: str) -> bool:
+    actual = cl.user_session.get("listado")
+    n = intencion.numero_elegido(question)
+    if n is not None and actual:
+        if 1 <= n <= len(actual["items"]):
+            await mostrar_detalle(modo, actual["items"][n - 1]["id"])
+        else:
+            await cl.Message(content=f"La lista tiene {len(actual['items'])} proposiciones: "
+                                     f"elige un número entre 1 y {len(actual['items'])}.").send()
+        return True
+
+    if intencion.pide_resumen(question):
+        fecha = intencion.fecha_en(question)
+        async with cl.Step(name="Buscando la proposición") as step:
+            if modo == "graphrag":
+                r = await asyncio.to_thread(ficha_grafo.buscar, question, fecha)
+            else:
+                r = await asyncio.to_thread(listado_vec.buscar, _rag, question, fecha)
+            step.output = {"uno": "Encontrada.", "varios": "Varias posibles."}.get((r or {}).get("tipo"), "")
+        if r and r["tipo"] == "uno":
+            await mostrar_detalle(modo, r["id"])
+            return True
+        if r and r["tipo"] == "varios":
+            await mostrar_listado(modo, {"titulo": r["titulo"], "criterio": r.get("nota", ""),
+                                         "items": r["items"]}, desde=0)
+            return True
+        if r and r["tipo"] == "nada":
+            await cl.Message(content=r["motivo"]).send()
+            return True
+        # sin nada que buscar: responde el sistema del perfil
+
+    if intencion.es_listado(question):
+        async with cl.Step(name="Listando las proposiciones") as step:
+            if modo == "graphrag":
+                r = await asyncio.to_thread(ficha_grafo.listar, question)
+            else:
+                r = await asyncio.to_thread(listado_vec.listar, _rag, question)
+            step.output = f"{len(r['items'])} proposiciones" if r else "Sin listado: respuesta habitual."
+        # sin resultados responde el sistema del perfil: puede haber debates que lo mencionen
+        if r and r["items"]:
+            await mostrar_listado(modo, r, desde=0)
+            return True
+    return False
+
+
+async def mostrar_listado(modo: str, r: dict, desde: int):
+    cl.user_session.set("listado", r)
+    items = r["items"]
+    hasta = min(desde + listado_vec.POR_PAGINA, len(items))
+    lineas = []
+    if desde == 0:
+        n = len(items)
+        lineas.append(f"**{r['titulo']}: {n} {'proposiciones' if n != 1 else 'proposición'}**")
+        if r.get("criterio"):
+            lineas.append(f"*Criterio: {r['criterio']}.*")
+        lineas.append("")
+    for i in range(desde, hasta):
+        it = items[i]
+        pdf = f" · [PDF]({it['url']})" if it.get("url") else ""
+        lineas.append(f"**{i + 1}.** {it['fecha']} · {it['grupo']} · {it['titulo']} · *{it['resultado']}*{pdf}")
+    lineas.append("")
+    que = "su ficha" if modo == "graphrag" else "el resumen de su debate"
+    lineas.append(f"*Del más reciente al más antiguo. Mostrando {desde + 1}-{hasta} de {len(items)}. "
+                  f"Escribe el número de una proposición (por ejemplo, {desde + 1}) para ver {que}.*")
+    acciones = []
+    if hasta < len(items):
+        acciones.append(cl.Action(name="ver_mas", payload={"desde": hasta},
+                                  label=f"Ver {min(listado_vec.POR_PAGINA, len(items) - hasta)} más"))
+    elementos = []
+    if desde == 0 and r.get("sparql"):
+        elementos.append(cl.Text(name="Consulta SPARQL generada", display="side",
+                                 content=f"```sparql\n{r['sparql']}\n```\n*{len(items)} proposiciones*"))
+    contenido = "\n".join(lineas)
+    if elementos:
+        contenido += "\n\nConsulta SPARQL generada"
+    await cl.Message(content=contenido, actions=acciones, elements=elementos).send()
+
+
+@cl.action_callback("ver_mas")
+async def ver_mas(action: cl.Action):
+    r = cl.user_session.get("listado")
+    if r:
+        await mostrar_listado(cl.user_session.get("mode"), r, desde=int(action.payload.get("desde", 0)))
+
+
+@cl.action_callback("abrir_ficha")
+async def abrir_ficha(action: cl.Action):
+    await mostrar_detalle("graphrag", action.payload["id"])
+
+
+async def mostrar_detalle(modo: str, ident: str):
+    if modo == "graphrag":
+        async with cl.Step(name="Consultando el grafo") as step:
+            f = await asyncio.to_thread(ficha_grafo.ficha, ident)
+            step.output = f"{len(f['conexiones'])} conexiones"
+        acciones = [cl.Action(name="abrir_ficha", payload={"id": c["id"]}, label=c["etiqueta"])
+                    for c in f["conexiones"]]
+        panel = cl.Text(name="Consultas SPARQL de la ficha", display="side",
+                        content=f"```sparql\n{f['sparql']}\n```")
+        await cl.Message(content=f["markdown"] + "\n\nConsultas SPARQL de la ficha",
+                         actions=acciones, elements=[panel]).send()
+    else:
+        async with cl.Step(name="Leyendo el debate completo"):
+            texto = await asyncio.to_thread(listado_vec.resumir, _rag, ident)
+        await cl.Message(content=texto).send()

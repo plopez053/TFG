@@ -77,22 +77,13 @@ def build_derived_map():
         res = resultado_cruzado(r.get("vote_result", ""), res)
         meta["resultado"] = res
 
-        # El campo vote_result ORIGINAL de cada chunk (calculado por
-        # vectorial/indexado.py::_process_single_pdf en la indexación de ChromaDB)
-        # se queda desactualizado si `_process_single_pdf` se corrige más
-        # tarde (Ronda 42, 2026-09-17: fix de "decae") sin re-indexar de cero
-        # (operación de horas, no la hace este script). `build_sources_data`/
-        # `replace_votos_line` (vectorial/generacion.py)
-        # leen justo esta clave como texto "de verdad" para sustituir la
-        # línea de Votos del LLM -- si se queda obsoleta, el fix de "decae"
-        # nunca llega a la respuesta real del RAG vectorial aunque el campo
-        # derivado `resultado` de aquí abajo sí esté al día. Se sobrescribe
-        # con el valor ya corregido de proposals_enriched.jsonl: dentro de UN
-        # mismo segmento todos los chunks comparten idénticamente el mismo
-        # vote_result (se asigna una vez por segmento, no por chunk), así que
-        # no hay pérdida de precisión frente al original -- mismo riesgo
-        # residual ya aceptado para `resultado` en los ~25/3422 casos de
-        # desalineación segmento/chunk documentados y sin arreglar.
+        # El vote_result de cada fragmento lo calculó vectorial/indexado.py al crear el
+        # índice, y no se actualiza si después cambia la extracción, salvo reindexando
+        # de cero (horas). build_sources_data/replace_votos_line (vectorial/generacion.py)
+        # usan esta clave para sustituir la línea de Votos del LLM, así que se
+        # sobrescribe con el valor de proposals_enriched.jsonl. Todos los fragmentos de
+        # un mismo segmento comparten el mismo vote_result (se asigna por segmento, no
+        # por fragmento), así que no se pierde precisión.
         meta["vote_result"] = r.get("vote_result") or None
 
         vf, vc = parse_votos(r.get("vote_result", ""))
@@ -168,18 +159,14 @@ def patch_chroma(derived_by_key: dict, dry_run: bool):
                 continue
             hit += 1
             patch = dict(derived)
-            # NO usar como fallback el vote_result propio del chunk cuando el
-            # registro enriquecido no trae votos: un segmento largo (una misma
-            # proposición) puede contener VARIAS votaciones intermedias (p.ej.
-            # sobre una enmienda) antes de la votación final, y cada chunk se
-            # queda con la más cercana en su propio texto — verificado con un
-            # caso real (28-03-2012, punto 13): un chunk traía "6 a favor / 23
-            # en contra" de una votación sobre consenso previo, mientras que el
-            # resultado final real de la proposición fue "27 a favor / 0 en
-            # contra". Adjuntar ese número al prop_id de la proposición entera
-            # habría sido incorrecto. Se fuerza explícitamente a None (borra la
-            # clave si ya existiera de una ejecución anterior) en vez de dejarlo
-            # sin definir, para no dejar valores parciales de una pasada previa.
+            # No se usa como respaldo el vote_result propio del fragmento cuando el
+            # registro enriquecido no trae votos: una misma proposición puede tener
+            # varias votaciones intermedias (p. ej. sobre una enmienda) antes de la
+            # final, y cada fragmento se queda con la más cercana a su texto (el
+            # 28-03-2012, punto 13, un fragmento trae "6 a favor / 23 en contra" de una
+            # votación previa y el resultado final fue "27 a favor / 0 en contra").
+            # Se pone a None, en vez de dejarlo sin definir, para borrar el valor que
+            # pudiera quedar de una ejecución anterior.
             patch.setdefault("votos_favor", None)
             patch.setdefault("votos_contra", None)
             ids_batch.append(cid)

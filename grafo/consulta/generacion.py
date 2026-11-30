@@ -115,8 +115,8 @@ REGLAS:
 """
 
 
-# banco de 25 preguntas -> SPARQL de referencia para el few-shot dinamico
-# (ninguna es del gold set del estudio, para no medir sobre los propios ejemplos)
+# banco de 25 preguntas -> SPARQL de referencia para el few-shot dinámico
+# (ninguna es del conjunto de evaluación del estudio, para no medir sobre los propios ejemplos)
 _EXAMPLE_BANK = [
     dict(q=u"\u00bfCu\u00e1ntas proposiciones sobre cultura se han presentado?",
          sparql="""SELECT (COUNT(DISTINCT ?p) AS ?n) WHERE {
@@ -198,8 +198,8 @@ LIMIT 20"""),
   ?p a bo:Proposicion ; bo:presentadaPor br:grupo_pp ; bo:fecha "24-09-2015" ;
      bo:tituloTopic ?titulo ; bo:tieneResultado ?res .
   FILTER(REGEX(STR(?titulo), "bilbobus", "i")) }"""),
-    # sin este ejemplo, "¿cuántas han decaído?" copiaba un conteo simple por
-    # año y olvidaba el filtro de resultado
+    # sin este ejemplo, con "¿cuántas han decaído?" el modelo copia un conteo
+    # simple por año y olvida el filtro de resultado
     dict(q=u"\u00bfCu\u00e1ntas proposiciones han decaido en 2019?",
          sparql="""SELECT (COUNT(DISTINCT ?p) AS ?n) WHERE {
   ?p a bo:Proposicion ; bo:tieneResultado bo:Decae ; bo:anio 2019 . }"""),
@@ -220,7 +220,7 @@ def _tok_pregunta(s):
     return set(re.findall(u"[a-z\u00e1\u00e9\u00ed\u00f3\u00fa\u00f10-9]+", s.lower()))
 
 
-# 3 ejemplos del banco mas parecidos por solape de palabras (Jaccard) -- ver ESTUDIO_SPARQL_LOCAL.md Fase 2/4
+# 3 ejemplos del banco más parecidos por solape de palabras (Jaccard)
 def _nearest_examples_jaccard(pregunta, k=3):
     qt = _tok_pregunta(pregunta)
     scored = []
@@ -236,7 +236,7 @@ _bank_embed_vecs = None
 _bank_embed_lock = threading.Lock()
 
 
-# 3 ejemplos del banco mas parecidos por similitud coseno de embeddings bge-m3 (local, sin API externa)
+# 3 ejemplos del banco más parecidos por similitud coseno de embeddings bge-m3 (local, sin API externa)
 def _nearest_examples_embed(pregunta, k=3):
     global _bank_embed_vecs
     from langchain_ollama import OllamaEmbeddings
@@ -251,9 +251,9 @@ def _nearest_examples_embed(pregunta, k=3):
     return [ex for _, ex in scored[:k]]
 
 
-# el estudio (ver Fase 4) encontro que el embedding solo mejora con qwen3:8b o
-# mejor -- con qwen2.5:7b el solape de palabras iguala o mejora, mas rapido y
-# sin competir por VRAM con el modelo de generacion
+# en el estudio de evaluacion/estudio_sparql el embedding solo mejora con qwen3:8b o
+# mejor; con qwen2.5:7b el solape de palabras iguala o mejora, es más rápido y
+# no compite por VRAM con el modelo de generación
 def _nearest_examples(pregunta, k=3):
     if "qwen3" in LLM_MODEL_GRAPHRAG.lower():
         try:
@@ -267,7 +267,7 @@ _SPARQL_INSTR = ("Eres experto en SPARQL. Genera UNA consulta SPARQL valida que 
                   "la pregunta. Devuelve SOLO la consulta (con sus PREFIX), sin explicaciones ni ```.\n")
 
 
-# construye el prompt de generacion: schema compacto + 3 ejemplos dinamicos + pregunta
+# construye el prompt de generación: esquema compacto + 3 ejemplos dinámicos + pregunta
 def _build_sparql_prompt(pregunta: str, analisis=None) -> str:
     if analisis is None:
         analisis = analizar(pregunta)
@@ -313,7 +313,7 @@ def _try_arm_g(pregunta, g, verbose, analisis=None):
 
 
 # Prompt de corrección. Repite el esquema entero: con un "corrígela" a secas
-# el modelo inventaba vocabulario (PREFIX example.org, WITH, subconsultas).
+# el modelo inventa vocabulario (PREFIX example.org, WITH, subconsultas).
 def _prompt_correccion(pregunta: str, sparql: str, error, faltan=None) -> str:
     if faltan:
         lista = "\n".join(f"- {f}" for f in faltan)

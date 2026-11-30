@@ -3,7 +3,7 @@ import os
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# actas dentro del proyecto (portátil) o en la carpeta de al lado (sobremesa)
+# actas dentro del proyecto o en la carpeta de al lado
 _ACTAS_DENTRO = os.path.join(BASE_DIR, "actas")
 _ACTAS_FUERA = os.path.join(os.path.dirname(BASE_DIR), "actas")
 DATA_PATH = _ACTAS_DENTRO if os.path.isdir(_ACTAS_DENTRO) else _ACTAS_FUERA

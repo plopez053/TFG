@@ -136,9 +136,9 @@ def parse_listas_voto(texto: str):
 # El grafo tiene el voto por grupo en algo más de la mitad de las proposiciones.
 # En otras muchas, el acta trae la votación nominal ("votos afirmativos: 17
 # señoras/señores: gil, diez, ...; abstenciones: 4 señoras/señores: eguiluz,
-# marcos, carrón y fernández") y el grafo solo guardó el recuento: en la cuarta
-# evaluación, "¿cómo votó el PP los presupuestos de 2016?" no tenía respuesta
-# aunque el acta dice que el PP se abstuvo.
+# marcos, carrón y fernández") y el grafo solo tiene el recuento: sin esto,
+# "¿cómo votó el PP los presupuestos de 2016?" no tendría respuesta aunque el
+# acta dice que el PP se abstuvo.
 #
 # Para cada proposición sin voto por grupo se busca, entre los fragmentos de su
 # debate, una votación nominal cuyos recuentos coincidan con los que el grafo ya
@@ -276,10 +276,10 @@ def anadir(g, ejecutar, prefijos, corpus, canonica=lambda pid: pid) -> int:
 # Corrige los recuentos de votación incoherentes con lo que dice el acta.
 #
 # votaciones.jsonl (extraer.py) sale de un LLM, y en 158 de las 1.862 votaciones
-# los recuentos no suman: 29 votos emitidos, 0 a favor y 25 en contra. Era el caso de la
-# proposición del PP sobre el Palacio de Justicia (28-09-2023): el acta dice "Votos
-# afirmativos: 4 señoras/señores: Martínez, Rodrigo, Goti y Garagalza", el grafo tenía
-# 0 a favor y daba al PP como grupo en contra (octava evaluación, o22).
+# los recuentos no suman (29 votos emitidos, 0 a favor y 25 en contra). Por ejemplo,
+# en la proposición del PP sobre el Palacio de Justicia (28-09-2023) el acta dice "Votos
+# afirmativos: 4 señoras/señores: Martínez, Rodrigo, Goti y Garagalza", y el LLM dio
+# 0 a favor y al PP como grupo en contra.
 #
 # Las actas traen el recuento y la lista nominal de cada votación ("Votos emitidos: 29",
 # "Votos afirmativos: 4 señoras/señores: ...", "Votos negativos: ...", "Abstenciones:

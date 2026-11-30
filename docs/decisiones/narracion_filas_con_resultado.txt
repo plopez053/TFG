@@ -1,0 +1,28 @@
+Narración del GraphRAG: el LLM recibe grupo, resultado y resumen de cada proposición
+(19-11-2026)
+
+Problema
+En la evaluación adicional de 60 preguntas, 7 de las 16 preguntas puntuales ("¿qué pidió
+el PP sobre la feria de tocinos?") salieron parciales en el GraphRAG. La consulta que
+escribe el LLM para este tipo de pregunta solo pide ?titulo y ?fecha, y _filas_para_narrar
+(grafo/consulta/respuesta.py) solo añadía a cada proposición su fecha y su título, cortado
+a 160 caracteres. El LLM que redacta recibía un título truncado y respondía con él, sin
+decir qué se pedía ni qué pasó, aunque el grafo guarda las dos cosas.
+
+Decisión
+Cuando las filas contienen proposiciones, _filas_para_narrar consulta también
+bo:presentadaPor, bo:tieneResultado y bo:resumen, y los añade a la línea de cada
+proposición. El resumen solo se añade si hay 15 proposiciones o menos
+(NARRAR_MAX_PROPS_CON_RESUMEN), para que en los listados largos no se agote el límite de
+NARRAR_MAX_CHARS_FILAS con pocos resúmenes. El título pasa de 160 a 400 caracteres.
+
+Por qué en la narración y no en la consulta
+Pedir al LLM que añada esas columnas a su SPARQL dependería de que lo haga cada vez. Las
+filas ya identifican la proposición: completar sus datos en el programa es determinista y
+sirve igual para las tres vías (programa, plantilla y LLM).
+
+Efecto medido (16 preguntas puntuales, solo GraphRAG)
+Antes: 4 correctas, 7 parciales, 3 no consta, 2 falsas. Después: 9 correctas, 2 parciales,
+4 no consta, 1 falsa. Detalle en material/evaluacion_60_preguntas/RESUMEN_Y_CALIFICACION.txt.
+No afecta a las filas que devuelve el SPARQL, así que no cambia la batería de regresión
+(que comprueba las filas).

@@ -146,7 +146,7 @@ def extraer_concejales():
         print(f"[*] tabla de partidos: {len(partido_tab)} concejales curados")
     else:
         print(f"[!] no existe {os.path.basename(PARTIDO_JSON)} -> todos los grupos 'Desconocido'. "
-              "Créalo (plantilla en PLAN_MEJORA_GRAFO.md, Tarea 1).")
+              "Créalo con el formato {mandato: {nombre: grupo}}.")
 
     pdfs = sorted(glob.glob(os.path.join(DATA_PATH, "**", "*.pdf"), recursive=True))
     print(f"[*] {len(pdfs)} actas")
@@ -519,18 +519,11 @@ def extract_proposals():
             parties = [c.metadata.get("party") for c in cs
                        if c.metadata.get("party") and c.metadata.get("party") != "Desconocido"]
             party = Counter(parties).most_common(1)[0][0] if parties else "Desconocido"
-            # el ÚLTIMO vote_result no vacío entre los chunks del topic (ya
-            # ordenados por chunk_index = orden real en el acta), no el
-            # primero: en proposiciones con varias enmiendas compitiendo, el
-            # acta registra un voto por cada enmienda antes del resultado
-            # final -- quedarse con el primero capturaba un voto intermedio
-            # (p.ej. "rechazada la enmienda de GOAZEN BILBAO") en vez del que
-            # decide de verdad la suerte de la proposición ("se acepta la
-            # enmienda del Equipo de Gobierno, por lo que decaen... la
-            # proposición del PP"). Verificado contra el PDF real (Ronda 40,
-            # 2026-09-16, 24-09-2015 ítem 49): con "primero" se perdía el
-            # "decaen" final y la proposición quedaba mal clasificada como
-            # "aprobada con enmienda" por el fallback del LLM.
+            # el último vote_result no vacío entre los fragmentos del punto (ya
+            # ordenados por chunk_index, el orden del acta): con varias enmiendas,
+            # el acta registra un voto por cada una antes del que decide la
+            # proposición ("se acepta la enmienda del Equipo de Gobierno, por lo
+            # que decaen... la proposición del PP"), y el primero sería uno intermedio.
             votos_topic = [c.metadata.get("vote_result") for c in cs if c.metadata.get("vote_result")]
             vote = votos_topic[-1] if votos_topic else None
             texto_completo = _merge_overlapping([_strip_header(c.page_content) for c in cs])
@@ -588,9 +581,8 @@ def extract_proposals():
 #                          enriquecerlos con el LLM (build_graph.py --extra)
 #   votaciones.jsonl       cada votación de cada punto ("Se somete a votación la
 #                          enmienda / la proposición ... En su virtud, ..."), con
-#                          su objeto, recuento, listas nominales y decisión. Antes
-#                          solo se guardaba una por punto, y en 150 era la de una
-#                          enmienda.
+#                          su objeto, recuento, listas nominales y decisión (no
+#                          solo una por punto, que a veces sería la de una enmienda).
 #
 # Reanudable por acta (votaciones.jsonl y proposals_extra.jsonl se reescriben
 # enteros al final; la caché de texto está en cache/pdf_texto).

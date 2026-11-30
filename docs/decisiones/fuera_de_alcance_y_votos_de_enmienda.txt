@@ -1,0 +1,28 @@
+GraphRAG: preguntas sobre otras instituciones y votos de una enmienda (19-11-2026)
+
+1. Preguntas sobre otras instituciones u otros municipios
+Problema: en la evaluación adicional de 60 preguntas, "¿qué decidió la Junta de Gobierno
+Local la semana pasada?", "¿qué se votó en las Juntas Generales sobre el TAV?" y "¿qué votó
+el PNV en el pleno de Getxo?" dieron respuestas falsas. La comprobación de lo que el grafo no
+guarda (pregunta.py, analizar) solo cubría importes y asistencia; con el resto, el LLM
+escribía una consulta sobre el Pleno de Bilbao y la respuesta la presentaba como si fuera la
+de la otra institución.
+Decisión: nuevo caso fuera_de_alcance = "otra_institucion" (_OTRA_INSTITUCION en
+pregunta.py), con respuesta fija que dice que el grafo solo tiene el Pleno de Bilbao. Exige
+un verbo de decisión de esa institución ("se votó en las Juntas Generales", "decidió la
+Junta de Gobierno") o "pleno/ayuntamiento de" otro municipio, porque "instar a las Juntas
+Generales / a la Junta de Gobierno" es lo que hace el Pleno y debe seguir respondiéndose.
+Comprobado con 4 preguntas que deben activarlo y 7 que no; de las 60 de la evaluación solo
+lo activan las tres citadas.
+
+2. Votos en una proposición que decayó por una enmienda
+Problema: "¿qué votó el PNV en la propuesta del vivero comercial de Abando?" respondía "a
+favor" sin decir que el voto fue el de la enmienda del Gobierno que hizo decaer la propuesta.
+El grafo sí guarda las votaciones del acta (_votaciones_del_acta), pero solo se añadían
+cuando la pregunta tenía la forma "votos" ("qué grupos / quién / cómo votó") y la consulta la
+componía el programa; "qué votó el PNV" no la tiene y la consulta la escribía el LLM.
+Decisión: si la pregunta habla de un voto (_VOTO) y las filas traen entre 1 y 5
+proposiciones, se añaden siempre las votaciones del acta, sea cual sea la vía.
+
+Efecto: las cuatro preguntas pasan a correctas. Batería de regresión del grafo: 21/22, el
+fallo de siempre ("concejal que más firma", 79 en vez de 78), que no depende de estos cambios.

@@ -147,10 +147,10 @@ def run_full_rebuild(year_limit=None, actas=None):
     # (extraer.py proposiciones -> build_graph.py --enrich -> build_rdf.py)
     # y de scripts/enrich_vector_metadata.py, que NO se invocan aquí porque
     # implican llamadas a LLM (coste/tiempo que este script no debe decidir
-    # por su cuenta). Sin ese segundo paso, las actas nuevas indexadas ahora
-    # quedan SIN esos campos y _thematic_search las ignora en silencio para
-    # preguntas generales sobre esos temas — no es un error, solo un paso
-    # pendiente. Si se han añadido actas nuevas, ejecutar en este orden:
+    # por su cuenta). Sin ese segundo paso, las actas recién indexadas
+    # quedan sin esos campos y _thematic_search no las encuentra en las
+    # preguntas generales sobre esos temas. Si se han añadido actas nuevas,
+    # ejecutar en este orden:
     print("[!] RECORDATORIO: si se han añadido actas NUEVAS, este rebuild NO")
     print("    incluye el enriquecimiento temático del RAG vectorial todavía.")
     print("    Para que el canal de búsqueda por tema (_thematic_search) las")

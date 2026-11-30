@@ -18,6 +18,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
 
 from comun.rutas import BASE_DIR, DATA_PATH
+from vectorial.indexado import _censo_concejales, _clave_fecha, _grupo_canonico, _sin_tildes
 from vectorial.recuperacion import _pide_reciente, _regex_literal, clave_fecha, MESES_ES, strip_accents
 
 
@@ -28,11 +29,10 @@ from vectorial.recuperacion import _pide_reciente, _regex_literal, clave_fecha, 
 # Los fragmentos se agrupan en un bloque por proposición ("[PLENO: fecha] título" + texto +
 # resultado) y, si no caben, se reparte el límite de caracteres entre los bloques.
 
-# Límite de caracteres del contexto según quién responde. Con Groq o Gemini como principal se usa el
-# de la nube; el local (num_ctx=8192) solo si el principal es Ollama. Antes se usaba el local siempre
-# que Ollama estuviera activo, y lo está siempre (calcula los embeddings), así que Groq y Gemini
-# recibían 12.000 caracteres aunque admiten mucho más. 20.000 y no más porque Groq (gpt-oss-120b)
-# limita los tokens por minuto.
+# Límite de caracteres del contexto según el LLM principal: el de la nube con Groq o Gemini y el
+# local (num_ctx=8192) solo si el principal es Ollama. Ollama está siempre activo porque calcula
+# los embeddings, así que no basta con que responda para usar el límite local. 20.000 y no más
+# porque Groq (gpt-oss-120b) limita los tokens por minuto.
 CONTEXT_CHAR_LIMIT_LOCAL = 12000
 CONTEXT_CHAR_LIMIT_GROQ = 20000
 # Tamaño mínimo de cada bloque del contexto cuando hay que repartirlo (ver _format_context)
@@ -44,8 +44,57 @@ DEBUG_CONTEXT_PATH = os.path.join(BASE_DIR, "debug_context.txt")
 
 _DEBUG_CONTEXT_LOCK = threading.Lock()
 
+# Etiqueta de quién habla en cada fragmento. Sin ella, el LLM solo ve el título de la
+# proposición y atribuye al grupo proponente lo que dice otro orador (p. ej. el Gobierno al
+# defender su enmienda). El grupo sale del índice o, si allí es "Desconocido", del censo de
+# concejales en activo en la fecha del acta (solo si el apellido no es ambiguo).
+_TAG_ORADOR_RE = re.compile(r"^\[Habla: [^\]]*\]\s*")
+
+
+def _grupo_orador(orador: str, fecha: str) -> Optional[str]:
+    if not re.fullmatch(r"\d{2}-\d{2}-\d{4}", fecha or ""):
+        return None
+    forma = re.sub(r"\s+", " ", _sin_tildes(orador).upper()).strip()
+    clave = _clave_fecha(fecha)
+    grupos = {c["grupo"] for c in _censo_concejales()
+              if forma in c["apellidos"] and _clave_fecha(c["desde"]) <= clave <= _clave_fecha(c["hasta"])}
+    return _grupo_canonico(grupos.pop()) if len(grupos) == 1 else None
+
+
+# título de la proposición para la cabecera del bloque. Se corta donde empieza la versión en
+# euskera o la parte dispositiva, no a un número fijo de caracteres: en las actas recientes el
+# título empieza con "...un acuerdo plenario relativo" y lo que importa viene después.
+_FIN_TITULO_RE = re.compile(r"\s(?:[A-ZÁÉÍÓÚÑ-]+(?:\s[A-ZÁÉÍÓÚÑ-]+)*\s+udal\s+talde|Proposición que presenta)")
+
+
+def _titulo_bloque(topic: str) -> str:
+    t = re.sub(r"\s+", " ", topic or "").strip()
+    m = _FIN_TITULO_RE.search(t)
+    if m and m.start() > 40:
+        t = t[:m.start()]
+    return t[:300].rstrip()
+
+
+def _etiqueta_orador(meta: dict) -> str:
+    orador = str(meta.get("speaker") or "").strip()
+    if not orador or orador.lower() == "desconocido" or len(orador) > 50:
+        return ""
+    grupo = str(meta.get("party") or "").strip()
+    if not grupo or grupo.lower() == "desconocido":
+        grupo = _grupo_orador(orador, meta.get("date", "")) or ""
+    return f"[Habla: {orador} ({grupo})] " if grupo else f"[Habla: {orador}] "
+
 
 # métodos de RAGPipeline (vectorial/pipeline.py) para construir el contexto
+# número de punto del orden del día de un topic ("16. Proposición...") para ordenar
+# los bloques de un pleno; la introducción va primero y lo que no tiene número, al final
+def _num_punto(topic: str) -> int:
+    m = re.match(r"\s*(\d+)\.", topic or "")
+    if m:
+        return int(m.group(1))
+    return -1 if (topic or "").startswith("General") else 999
+
+
 class Contexto:
 
     # límite de caracteres del contexto según el LLM que responde
@@ -81,6 +130,7 @@ class Contexto:
                 content = re.sub(r'^ASUNTO:\s*', '', content)
                 content = re.sub(r'\bORADOR:\s*[^(]*\([^)]*\)\s*', ' ', content)
                 content = re.sub(r'\s{2,}', ' ', content).strip()
+            content = _etiqueta_orador(d.metadata) + content
 
             if key not in groups:
                 groups[key] = {"contents": [], "vote_result": None, "lead": False, "destacados": []}
@@ -100,7 +150,10 @@ class Contexto:
             m = re.search(_regex_literal(kw), texto)
             if m:
                 ini = max(0, m.start() - 200)
-                return texto[ini:ini + VENTANA_DESTACADO]
+                # la ventana conserva la etiqueta de quién habla aunque empiece a mitad
+                tag = _TAG_ORADOR_RE.match(texto)
+                prefijo = tag.group(0) if tag and ini > 0 else ""
+                return prefijo + texto[ini:ini + VENTANA_DESTACADO]
         return texto[:VENTANA_DESTACADO]
 
     # ventanas de los fragmentos destacados (mejores del reranker y canal literal) que no
@@ -146,24 +199,25 @@ class Contexto:
             fuera = cls._destacados_fuera(group_data, re.sub(r'\s+', ' ', raw))
             if fuera:
                 raw = "..." + " [...] ".join(fuera) + "... [...] " + raw
-        block = f"[PLENO: {date}] {topic[:120]}\n{raw}\n"
+        block = f"[PLENO: {date}] {_titulo_bloque(topic)}\n{raw}\n"
         if group_data["vote_result"]:
             block += f"RESULTADO: {group_data['vote_result']}\n"
         return block + "\n"
 
     # un bloque por cada (fecha, tema). Con max_chars, el contexto se reparte entre los bloques en
-    # vez de cortarse por el final: antes, al pasarse del límite, se perdían los bloques más
-    # recientes (van ordenados por fecha) y la respuesta se basaba en los de 2007-2012. Se recorta
-    # cada bloque a un tamaño común (los cortos no gastan lo que no usan); si ni así caben, se
-    # descartan los de menor prioridad.
+    # vez de cortarse por el final, que dejaría fuera los más recientes (van ordenados por fecha).
+    # Se recorta cada bloque a un tamaño común (los cortos no gastan lo que no usan); si ni así
+    # caben, se descartan los de menor prioridad.
     def _format_context(self, docs: List[Document], max_chars: Optional[int] = None) -> str:
         groups = self._agrupar_bloques(docs)
         bloques = list(groups.items())
 
         # los destacados (mejores del reranker y del canal literal) primero; el resto, cronológico
+        # y, dentro de un mismo pleno, por número de punto
         def mostrar(sel):
             return ([kg for kg in sel if kg[1]["lead"]]
-                    + sorted((kg for kg in sel if not kg[1]["lead"]), key=lambda kg: clave_fecha(kg[0][0])))
+                    + sorted((kg for kg in sel if not kg[1]["lead"]),
+                             key=lambda kg: (clave_fecha(kg[0][0]), _num_punto(kg[0][1]))))
 
         if max_chars is None or sum(len(self._render_bloque(k, g)) for k, g in bloques) <= max_chars:
             return "".join(self._render_bloque(k, g) for k, g in mostrar(bloques)).strip()
@@ -247,6 +301,11 @@ _PROMPT_MULTI_SESSION = (
     "- Un bloque por cada [fecha]-[proposición] distinta. NUNCA repitas dos veces "
     "el mismo bloque (misma fecha y mismo contenido) aunque el texto de las actas "
     "esté repetido en el contexto.\n"
+    "- Los fragmentos llevan delante [Habla: ORADOR (grupo)]: es quien pronuncia ese texto. "
+    "La Propuesta de un bloque es lo que pide el texto de la proposición del grupo proponente; "
+    "NUNCA atribuyas al grupo proponente lo que dice un orador de otro grupo (por ejemplo, el "
+    "Gobierno al defender su enmienda). Si citas una intervención, di quién la hizo. No copies "
+    "la etiqueta [Habla: ...] en la respuesta.\n"
     "- El [grupo proponente] de CADA bloque es el que aparece junto a [PLENO: fecha] "
     "EN ESE FRAGMENTO CONCRETO — nunca copies el grupo de otro bloque anterior. Si "
     "ese fragmento no menciona ningún grupo (p.ej. es una resolución de la Alcaldía "
@@ -296,6 +355,10 @@ _PROMPT_SINGLE_SESSION = (
     "veces el mismo bloque para la misma propuesta.\n\n"
     "REGLAS:\n"
     "- Usa SOLO información explícita del acta. NUNCA inventes datos.\n"
+    "- Los fragmentos llevan delante [Habla: ORADOR (grupo)]: es quien pronuncia ese texto. "
+    "La Propuesta es lo que pide el texto de la proposición del grupo proponente; NUNCA "
+    "atribuyas al grupo proponente lo que dice un orador de otro grupo (por ejemplo, el Gobierno "
+    "al defender su enmienda). No copies la etiqueta [Habla: ...] en la respuesta.\n"
     "- Si la pregunta da por hecho algo concreto (una moción, un lugar, una fecha, un resultado) "
     "y el acta no lo recoge EXPLÍCITAMENTE, empieza diciendo que no consta en el acta; no "
     "presentes otra propuesta parecida como si fuera la que se pregunta.\n"
@@ -352,10 +415,9 @@ _PIDE_ACTUAL_RE = re.compile(r"\bahora\b|\bactualmente\b|\ben la actualidad\b|\b
 ANIO_ACTUAL_MIN = 2025
 
 
-# Reglas extra del prompt según lo que pide la pregunta sobre el tiempo. Con
-# "la última vez" el modelo recibía fragmentos de 2025-2026 pero concluía con
-# uno de 2016 (ordenaba de antiguo a nuevo y descartaba las menciones de pasada);
-# con "ahora" describía la situación actual sin ningún fragmento reciente.
+# Reglas extra del prompt según lo que pide la pregunta sobre el tiempo: con "la última vez"
+# el modelo tiende a quedarse con el fragmento más antiguo y a descartar las menciones de
+# pasada; con "ahora" tiende a describir la situación actual aunque no haya fragmentos recientes.
 def _reglas_temporales(question: str, fechas: List[str]) -> str:
     reglas = []
     if fechas and _pide_reciente(question):
@@ -575,7 +637,8 @@ _TITULO_LINE_RE = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 _ITEM_NUM_RE = re.compile(r'^\s*\*{0,2}\s*(\d+)\s*[.):]')
-_VOTOS_LINEA_RE = re.compile(r'(-\s*\*{0,2}\s*Votos\s*\*{0,2}\s*:\s*)(.+)', re.IGNORECASE)
+# el último \*{0,2} recoge el cierre de la negrita ("- **Votos:** ...") al sustituir
+_VOTOS_LINEA_RE = re.compile(r'(-\s*\*{0,2}\s*Votos\s*\*{0,2}\s*:\s*\*{0,2}\s*)(.+)', re.IGNORECASE)
 # admite el marcado del LLM delante ("### Conclusión", "**Conclusión**")
 _CONCLUSION_RE = re.compile(r'\n[ \t]*[#*_ \t]*(?:CONCLUSI[ÓO]N|En conclusi|En resumen)', re.I)
 
@@ -638,6 +701,10 @@ def replace_votos_line(block_text: str, vote_result: str) -> str:
     return new_text if n else block_text
 
 
+def tiene_linea_votos(block_text: str) -> bool:
+    return bool(_VOTOS_LINEA_RE.search(block_text))
+
+
 # sesión única con varias propuestas: todas comparten fecha, así que cada
 # bloque se empareja por su "Título:". Sin coincidencia fiable no se asigna.
 def _asignar_por_titulo(item_anchors, sources_data) -> list:
@@ -667,8 +734,8 @@ def _asignar_por_fecha(answer_text: str, concl_pos: int, sources_data) -> list:
         for pos in find_date_mentions(date, answer_text[:concl_pos]):
             bloques.append([pos, date])
     # Solo abren bloque las fechas de cabecera (al principio de una línea, tras
-    # "**[" o similar). Una fecha en prosa dentro de un párrafo partía la frase
-    # y el enlace a la fuente quedaba insertado en medio.
+    # "**[" o similar): una fecha en prosa dentro de un párrafo partiría la frase
+    # y el enlace a la fuente quedaría en medio.
     cabeceras = [b for b in bloques if _es_cabecera(answer_text, b[0])]
     if cabeceras:
         bloques = cabeceras
@@ -706,7 +773,9 @@ def _insertar_en_bloques(answer_text: str, asignaciones: list) -> str:
         while f > 0 and content[f - 1] in "*#\n\r \t[":
             f -= 1
         linea = f"\n\n📄 *Fuente:* [{s['pdf_name']}]({s['url']})\n"
-        if vote_gt:
+        # el resultado ya va en la línea "Votos" del bloque; solo se añade si el
+        # bloque no la tiene
+        if vote_gt and not tiene_linea_votos(content):
             linea += f"*Resultado:* {vote_gt}\n"
         content = content[:f] + linea + content[f:]
         answer_text = answer_text[:start] + content + answer_text[fin:]
@@ -740,12 +809,9 @@ def insertar_fuentes(answer_text: str, retrieved_docs: list, is_multi_session: b
 
         usadas = {id(s) for _, _, s in asignaciones}
         no_ubicadas = [s for s in sources_data if id(s) not in usadas]
-        if no_ubicadas and not is_multi_session:
-            for s in no_ubicadas:
-                answer_text += f"\n\n📄 *Fuente:* [{s['pdf_name']}]({s['url']})\n"
-                if s.get("vote_result"):
-                    answer_text += f"*Resultado:* {s['vote_result']}\n"
-        elif no_ubicadas:
+        # un solo pleno: las no colocadas son otros puntos de ese pleno que la
+        # respuesta no trata, y no se añaden
+        if no_ubicadas and is_multi_session:
             answer_text += _lista_fuentes("Otras fuentes", no_ubicadas)
 
     # si no se ha colocado ninguna, se listan todas al final

@@ -4,13 +4,12 @@ LLM, para las formas de pregunta más comunes: contar, qué grupo más, desglose
 por grupo, qué año más, la última vez, listar, "¿se ha hablado alguna vez
 de...?", "¿qué se dijo/opinó sobre...?" y cómo votaron los grupos.
 
-Casi todas las respuestas falsas de las evaluaciones independientes venían de
-consultas mal escritas por el LLM (condiciones unidas con OR, LIMIT dentro de
-un recuento, relaciones inventadas). Pero el análisis ya extrae el tema, el
-asunto, el grupo, los años, el resultado y los meses: con eso la consulta se
-compone de piezas fijas y comprobadas. Si la pregunta pide algo que estas
-piezas no saben expresar (personas, porcentajes, "por qué", dos preguntas en
-una...), se devuelve None y sigue el camino de siempre (plantillas y LLM).
+Las consultas que escribe el LLM fallan sobre todo por condiciones unidas con
+OR, LIMIT dentro de un recuento o relaciones inventadas. El análisis ya extrae
+el tema, el asunto, el grupo, los años, el resultado y los meses, así que con
+eso la consulta se compone de piezas fijas y comprobadas. Si la pregunta pide
+algo que estas piezas no saben expresar (personas, porcentajes, "por qué", dos
+preguntas en una...), se devuelve None y responden las plantillas o el LLM.
 """
 import re
 
@@ -32,8 +31,8 @@ _VOTO = re.compile(r"\bvot(o|a|aron|ado|os|acion|aciones)\b|abstuv|abstenci")
 # puntos del orden del día que no son proposiciones (bo:tipoPunto, ver
 # construccion/enriquecer.py): preguntas, daciones de cuenta, la aprobación del
 # acta anterior, la urgencia... No entran en los recuentos de proposiciones
-# ("aprobar por unanimidad el acta de la sesión anterior" contaba como
-# proposición aprobada por unanimidad)
+# ("aprobar por unanimidad el acta de la sesión anterior" no es una proposición
+# aprobada por unanimidad)
 _NO_PROPOSICION = ("pregunta", "dacion_cuenta", "tramite", "debate_estado_ciudad", "informe_iniciativa")
 _FILTRO_PROPOSICION = ("  FILTER NOT EXISTS { ?p bo:tipoPunto ?_tp . FILTER(?_tp IN ("
                        + ", ".join(f'"{t}"' for t in _NO_PROPOSICION) + ")) }\n")
@@ -54,6 +53,14 @@ def forma(q: str) -> str:
     # "¿cuántos plenos (ordinarios) hubo en 2016?": sesiones, no proposiciones
     if re.search(r"^\W*cuant[oa]s\s+(plenos|sesiones)\b", q):
         return "plenos"
+    # recuento del voto de cada grupo: "¿qué grupos votaron en contra de las
+    # proposiciones sobre comercio que se rechazaron?", "¿cómo ha votado cada
+    # grupo las proposiciones sobre comercio?". La forma "votos" solo enseña las
+    # 5 últimas proposiciones, no un recuento
+    if _VOTO.search(q) and re.search(
+            r"\b(que|cuales?)\s+(grupos?|partidos?)\b.*\b(mas|menos)\b|\bcada (grupo|partido)\b"
+            r"|\bque (grupos|partidos) (han |ha )?vot\w*", q):
+        return "ranking_voto_grupo"
     if _VOTO.search(q) and re.search(r"\b(que grupos?|que partidos?|quien(es)?|como)\b", q):
         return "votos"
     if re.search(r"\bque (grupo|partido|grupo politico|grupo municipal)s?\b.*\bmas\b", q):
@@ -77,11 +84,23 @@ def forma(q: str) -> str:
         return "desglose_grupo"
     if re.search(r"\b(en )?que ano\b.*\bmas\b|\bcual (fue|ha sido) el ano\b.*\bmas\b|\bque ano tuvo\b", q):
         return "ranking_anio"
+    # "¿cuántas se aprobaron cada año entre 2015 y 2024?": un total por año, no
+    # uno solo
+    if re.search(r"\b(cada ano|por anos?|ano a ano|ano por ano)\b", q):
+        return "desglose_anio"
+    # "¿cuáles son los 10 temas con más proposiciones?"
+    if re.search(r"\b(que|cual|cuales) (son |han sido |fueron )?(los |las )?(\d+ |diez |cinco |tres )?"
+                 r"(temas|asuntos|materias)\b.*\bmas\b|\btemas mas (debatidos|tratados|frecuentes|habituales)\b", q):
+        return "ranking_tema"
     if re.search(r"\bultim[ao]s?\b|\bmas reciente", q) and re.search(r"^\W*(cuando|cual|que)\b", q):
         return "ultima"
     if re.search(r"^\W*cuant[ao]s\b", q):
         return "conteo"
-    if re.search(r"^\W*(que|cuales)\s+(propuestas|mociones|proposiciones|iniciativas)\b", q):
+    if re.search(r"^\W*(que|cuales)\s+(son\s+|han sido\s+|fueron\s+)?(las\s+)?(propuestas|mociones|proposiciones|iniciativas)\b", q):
+        return "lista"
+    # "lista las proposiciones sobre desahucios", "proposiciones sobre el tranvía"
+    if re.search(r"^\W*(lista\w*|enumera\w*|muestrame|ensename|dame)\b.*\b(propuestas?|mocion(es)?|proposicion(es)?|iniciativas?)\b", q) \
+            or re.search(r"^\W*(todas las )?(propuestas?|mocion(es)?|proposicion(es)?|iniciativas?)\s+(sobre|de|del|acerca|relacionad|presentad)", q):
         return "lista"
     # "¿se ha hablado/debatido alguna vez de...?", "¿hay alguna moción sobre...?"
     if re.search(r"^\W*(se ha|se han|ha habido|hay|han|existe|consta)\b|\balguna vez\b", q):
@@ -98,8 +117,8 @@ def forma(q: str) -> str:
 def _bloque_asunto(raices, props) -> str:
     bloque = f"  # asunto (en el título, los subtemas o las menciones): {', '.join(raices)}\n"
     if not props:
-        # ninguna proposición: FILTER(false) no filtra nada en rdflib (devolvía
-        # las 3.422 proposiciones); 1 = 0 sí
+        # ninguna proposición: FILTER(false) no filtra nada en rdflib (devuelve
+        # todas las proposiciones); 1 = 0 sí
         return bloque + "  FILTER(1 = 0)\n"
     if isinstance(props[0], tuple):
         valores = " ".join(f'(<{p}> "{rel}")' for p, rel in props)
@@ -124,8 +143,8 @@ def _grupos_votantes(q: str, a: Analisis) -> bool:
 # grupo detrás de "la proposición del/presentada por"
 def _roles_votos(q: str, a: Analisis):
     from grafo.consulta.pregunta import _GRUPOS
-    # solo sin tema ni asunto ("la última proposición de X"): con asunto, el filtro por menciones del
-    # debate devolvía proposiciones que solo nombran el asunto y se narraban como si lo trataran
+    # solo sin tema ni asunto ("la última proposición de X"): con asunto, el filtro por menciones
+    # del debate traería proposiciones que solo nombran el asunto
     if len(a.grupos) < 2 or a.temas or a.asunto or a.asunto_raices or a.asunto_temas \
             or not re.search(r"\bcomo vot|\bvot\w*\s+(el|la|los)?\s*(grupo\s+)?\w+", q):
         return None
@@ -189,7 +208,7 @@ def _uris_grupos(a: Analisis) -> list:
     return sorted({u for us, _ in a.grupos for u in us})
 
 
-def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: str = ""):
+def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: str = "", listado: bool = False):
     q = _norm(pregunta)
     f = forma(q)
     # "¿qué se aprobó/debatió en el pleno del 15 de agosto de 2016?": lo de ese día
@@ -208,7 +227,7 @@ def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: st
         return _consulta_plenos(q, a)
     if f == "primer_pleno":
         return _consulta_primer_pleno(q, a)
-    if f != "votos" and _VOTO.search(q):
+    if f not in ("votos", "ranking_voto_grupo") and _VOTO.search(q):
         return None
     if len(a.temas) > 1:
         return None
@@ -224,8 +243,14 @@ def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: st
         return None
     if f in ("ranking_grupo", "desglose_grupo") and a.grupos:
         return None
+    # ranking de temas dentro de un tema ("subtemas de vivienda"): al LLM
+    if f == "ranking_tema" and (a.temas or a.asunto_raices or a.asunto_temas):
+        return None
     # sin tema ni asunto, "existe", "contenido" y "votos" no tienen de qué tratar
     roles = _roles_votos(q, a) if f == "votos" else None
+    # el recuento de votos de todo el Pleno pasa de 20 s: solo con un tema o un asunto
+    if f == "ranking_voto_grupo" and not (a.temas or a.asunto_raices or a.asunto_temas):
+        return None
     if f in ("existe", "contenido", "votos") and not a.temas and not a.asunto_raices and not a.asunto_temas \
             and not roles:
         return None
@@ -299,10 +324,10 @@ def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: st
             uris = _uris_grupos(a)
             grupo_orador = f"  ?i bo:grupoOrador ?_go . VALUES ?_go {{ {' '.join('br:' + u for u in uris)} }}\n"
         base = cuerpo + "  ?i bo:intervencionEn ?p .\n" + grupo_orador
-        # "¿cuántas intervenciones hizo el alcalde...?": quien habla es el alcalde. Sin este
-        # filtro se contaban las de todos los oradores (en la octava evaluación: 932 en vez
-        # de unas 80). La etiqueta del orador es "SR. ALCALDE" o, en euskera, "ALKATE JN.";
-        # "ALKATE ORDEA" (teniente de alcalde) no es el alcalde.
+        # "¿cuántas intervenciones hizo el alcalde...?": quien habla es el alcalde; sin este
+        # filtro se contarían las de todos los oradores. La etiqueta del orador es
+        # "SR. ALCALDE" o, en euskera, "ALKATE JN."; "ALKATE ORDEA" (teniente de alcalde)
+        # no es el alcalde.
         if f == "conteo_interv" and re.search(r"\balcald(?:e|es|ia)\b", q) and not re.search(
                 r"\b(sin|excepto|salvo|menos)\b.*\balcald", q):
             base += ('  ?i bo:oradorEtiqueta ?_etq . '
@@ -337,11 +362,47 @@ def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: st
                 "  OPTIONAL { ?p bo:beneficiario ?beneficiario }\n"
                 "  OPTIONAL { ?p bo:tieneResultado ?r2 . BIND(STRAFTER(STR(?r2), \"#\") AS ?resultado) }\n"
                 "} ORDER BY DESC(?d) LIMIT 25")
+    if f == "ranking_voto_grupo":
+        orden = "?enContra" if re.search(r"en contra", q) else "?abstencion" if re.search(r"abst", q) else "?aFavor"
+        # El voto de cada grupo que guarda el grafo es el de la votación que
+        # decidió el punto: si la proposición decae, casi siempre es la de la
+        # enmienda que la sustituye, no la de la proposición. Solo en las
+        # rechazadas y en las aprobadas es seguro el voto a la propia proposición
+        nota = "" if a.resultado in ("rechazada", "aprobada") else (
+            '  BIND("voto en la votación que decidió cada punto: en las que decaen suele ser la de la enmienda '
+            'que las sustituye, no la de la proposición" AS ?nota)\n')
+        cols = " ?nota" if nota else ""
+        return (f"SELECT ?grupo (SUM(?f) AS ?aFavor) (SUM(?c) AS ?enContra) (SUM(?ab) AS ?abstencion)"
+                f" (COUNT(DISTINCT ?p) AS ?proposicionesVotadas){cols}{crit} WHERE {{\n"
+                # primero las proposiciones y luego sus votos: en otro orden rdflib tarda más de 20 s
+                f"  {{ SELECT DISTINCT ?p{crit} WHERE {{\n{cuerpo}  }} }}\n"
+                "  { ?p bo:votoAFavorDe ?g . BIND(1 AS ?f) BIND(0 AS ?c) BIND(0 AS ?ab) }\n"
+                "  UNION { ?p bo:votoEnContraDe ?g . BIND(0 AS ?f) BIND(1 AS ?c) BIND(0 AS ?ab) }\n"
+                "  UNION { ?p bo:seAbstuvo ?g . BIND(0 AS ?f) BIND(0 AS ?c) BIND(1 AS ?ab) }\n"
+                "  ?g rdfs:label ?grupo .\n" + nota +
+                f"}} GROUP BY ?grupo{cols}{crit} ORDER BY DESC({orden})")
     if f == "ranking_anio":
         if "?anio" not in cuerpo:
             cuerpo += "  ?p bo:anio ?anio .\n"
         return (f"SELECT ?anio (COUNT(DISTINCT ?p) AS ?n){crit} WHERE {{\n{cuerpo}}} "
                 f"GROUP BY ?anio{crit} ORDER BY DESC(?n) LIMIT 10")
+    if f == "desglose_anio":
+        if "?anio" not in cuerpo:
+            cuerpo += "  ?p bo:anio ?anio .\n"
+        return (f"SELECT ?anio (COUNT(DISTINCT ?p) AS ?n){crit} WHERE {{\n{cuerpo}}} "
+                f"GROUP BY ?anio{crit} ORDER BY ?anio")
+    if f == "ranking_tema":
+        # solo temas de primer nivel (sin skos:broader) y con el roll-up del
+        # razonador: con bo:trataSobre se mezclarían temas y subtemas
+        # ("presupuestos y fiscalidad" junto a su subtema "subvenciones")
+        m = re.search(r"\b(\d+|diez|cinco|tres) (temas|asuntos|materias)\b", q)
+        cifra = m.group(1) if m else "10"
+        n = int(cifra) if cifra.isdigit() else {"diez": 10, "cinco": 5, "tres": 3}[cifra]
+        # el tema va primero: con el filtro de grupo delante, rdflib tarda más de 20 s
+        return (f"SELECT ?tema (COUNT(DISTINCT ?p) AS ?n){crit} WHERE {{\n"
+                "  ?t skos:prefLabel ?tema . FILTER NOT EXISTS { ?t skos:broader ?_padre } FILTER(?t != br:t_otros)\n"
+                "  ?p bo:trataTemaAmplio ?t .\n" + cuerpo +
+                f"}} GROUP BY ?tema{crit} ORDER BY DESC(?n) LIMIT {min(n, 20)}")
     rel = " ?relacion" if "?relacion" in cuerpo else ""
     # en las proposiciones ciudadanas, quién las presenta en vez de "Desconocido"
     extra = ("  OPTIONAL { ?p bo:presentadaPor ?g2 . ?g2 rdfs:label ?grupo0 }\n"
@@ -391,14 +452,20 @@ def consulta_directa(pregunta: str, a: Analisis, props_asunto=None, criterio: st
                 f"  OPTIONAL {{ {' UNION '.join(sentido)} ?gv rdfs:label ?grupoVoto .{filtro_votante} }}\n"
                 f"{decisiva}"
                 "} ORDER BY DESC(?d)")
-    # "la última vez": las 3 más recientes que TRATAN del asunto y las 3 que solo
-    # lo mencionan. Con las 5 más recientes a secas salían solo menciones y el
-    # narrador concluía que ninguna proposición trataba del Teatro Arriaga
+    # "la última vez": las 3 más recientes que tratan del asunto y las 3 que solo
+    # lo mencionan. Con las 5 más recientes a secas podrían salir solo menciones y
+    # el narrador concluiría que ninguna proposición trata del asunto
     if f == "ultima" and rel:
         sub = lambda r: (f"  {{ SELECT DISTINCT ?p ?d ?fecha ?relacion{crit} WHERE {{\n{cuerpo}"
                          f"  FILTER(?relacion = \"{r}\") }} ORDER BY DESC(?d) LIMIT 3 }}\n")
         return (f"SELECT DISTINCT ?p ?fecha ?grupo ?resultado ?relacion{crit} WHERE {{\n"
                 f"{{\n{sub('trata')}}} UNION {{\n{sub('menciona')}}}\n{extra}}} ORDER BY DESC(?d)")
+    if listado and f == "lista":
+        # el listado completo de la interfaz (se pagina allí), con un título legible
+        titulo = ("  OPTIONAL { ?p bo:resumen ?_res }\n  OPTIONAL { ?p bo:tituloTopic ?_tt }\n"
+                  "  BIND(COALESCE(?_res, ?_tt) AS ?titulo)\n")
+        return (f"SELECT DISTINCT ?p ?fecha ?grupo ?resultado ?titulo{rel}{crit} WHERE {{\n{cuerpo}{extra}{titulo}}} "
+                f"ORDER BY DESC(?d)")
     limite = {"ultima": 5, "existe": 10}.get(f, 40)
     return (f"SELECT DISTINCT ?p ?fecha ?grupo ?resultado{rel}{crit} WHERE {{\n{cuerpo}{extra}}} "
             f"ORDER BY DESC(?d) LIMIT {limite}")

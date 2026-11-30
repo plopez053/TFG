@@ -29,11 +29,11 @@ from grafo.construccion import debates as D, texto_actas as T, votos as V
 #
 # Todos los puntos de las actas están en el grafo como bo:Proposicion, pero no
 # todos son proposiciones: también hay preguntas, daciones de cuenta, la
-# aprobación del acta anterior, la urgencia de la convocatoria... Contados como
-# proposiciones inflaban los recuentos ("aprobar por unanimidad el acta de la
-# sesión anterior" salía como proposición aprobada por unanimidad). Y las
-# proposiciones vecinales, que presentan asociaciones o particulares, quedaban
-# como "grupo desconocido" y en 44 de 94 sin saber quién las presentaba.
+# aprobación del acta anterior, la urgencia de la convocatoria... Contarlos como
+# proposiciones inflaría los recuentos ("aprobar por unanimidad el acta de la
+# sesión anterior" no es una proposición aprobada por unanimidad). Las
+# proposiciones vecinales, que presentan asociaciones o particulares, se
+# distinguen también para poder decir quién las presenta.
 
 TIPOS = ("proposicion_grupo", "propuesta_gobierno", "proposicion_ciudadana", "informe_iniciativa", "enmienda_articulado",
          "pregunta", "dacion_cuenta", "tramite", "declaracion_institucional", "debate_estado_ciudad", "otro")
@@ -239,12 +239,12 @@ def resultado_recuperado(voto_texto: str, tiene_enmienda: bool):
 # Votaciones, barrios, importes e intervenciones
 # =============================================================================
 
-# Información que el grafo no tenía, añadida en enriquecer.py antes del razonador:
+# Información que enriquecer.py añade al grafo antes del razonador:
 #
 #   - Votaciones (bo:Votacion): cada "Se somete a votación ... En su virtud, ..."
 #     de cada punto, con su objeto (enmienda, el punto, por puntos), recuento,
-#     decisión y voto de cada grupo deducido de las listas nominales. Antes solo
-#     había una votación por punto, y en 150 puntos era la de una enmienda.
+#     decisión y voto de cada grupo deducido de las listas nominales, para no
+#     confundir la votación de una enmienda con la del punto.
 #   - Barrio y distrito (bo:enBarrio, bo:enDistrito): los barrios de Bilbao que
 #     nombran el título, el resumen o las entidades del punto, con su distrito
 #     oficial (8 distritos).
@@ -525,23 +525,21 @@ def anadir_intervenciones(g, ejecutar, prefijos, copia_de) -> dict:
 # Enriquecimiento del grafo: se aplica en build_rdf.py después de cargar las
 # proposiciones y ANTES del razonador, y queda guardado en bilbao_reasoned.ttl.
 #
-# Hasta §7.16 estos pasos se hacían en memoria cada vez que GraphRAG cargaba el
-# grafo, así que el grafo que se consultaba no estaba en ningún fichero. Ahora el
-# .ttl es exactamente el grafo que se consulta:
+# Así el .ttl es exactamente el grafo que se consulta:
 #
-#   1. Copias en euskera: las actas bilingües traen cada punto dos veces y el
-#      grafo guardaba las dos como proposiciones distintas (692 copias que
-#      inflaban los recuentos). Se quita la copia cuando existe la versión en
-#      castellano del mismo punto; la castellana guarda el id de la copia
-#      (bo:copiaEuskera) porque los fragmentos del texto apuntan a ella.
+#   1. Copias en euskera: las actas bilingües traen cada punto dos veces, y
+#      contarlas como proposiciones distintas inflaría los recuentos. Se quita
+#      la copia cuando existe la versión en castellano del mismo punto; la
+#      castellana guarda el id de la copia (bo:copiaEuskera) porque los
+#      fragmentos del texto apuntan a ella.
 #   2. Fechas: bo:fecha es un texto "DD-MM-AAAA" que no se puede ordenar; se
 #      añaden bo:fechaISO (xsd:date) y bo:mes.
 #   3. Voto por grupo desde las votaciones nominales del texto
 #      (votos.py), marcado con bo:votoFuente "acta_nominal".
-#   4. Plenos: un bo:Pleno por acta (antes, uno por fecha: dos sesiones del
-#      mismo día eran el mismo pleno), con su tipo (ordinaria/extraordinaria),
-#      fecha y acta, incluidas las sesiones sin ninguna proposición
-#      (constitución de la corporación, actos institucionales).
+#   4. Plenos: un bo:Pleno por acta (dos sesiones del mismo día son plenos
+#      distintos), con su tipo (ordinaria/extraordinaria), fecha y acta,
+#      incluidas las sesiones sin ninguna proposición (constitución de la
+#      corporación, actos institucionales).
 #   5. Legislaturas: bo:Legislatura, de un pleno de constitución al siguiente,
 #      y cada pleno en la suya (el razonador la propaga a las proposiciones).
 #
@@ -636,19 +634,17 @@ def clasificar_puntos(g) -> dict:
         tipo = tipo_punto(titulo, grupo)
         recuperado = (p, BO.origenExtraccion, Literal("segmentar")) in g
         # Una dación de cuenta ("Se da cuenta de la resolución de Alcaldía...",
-        # "Toma de conocimiento...") es informativa: no se vota. El resultado o
-        # el recuento que traía eran del LLM o de la votación del punto
-        # siguiente, que el troceo no había separado (en §7.18 las que tenían
-        # resultado se tomaban por propuestas; salían "aprobadas" del PP o de EH
-        # Bildu resoluciones de Alcaldía que solo designaban representantes).
+        # "Toma de conocimiento...") es informativa: no se vota. Si trae un
+        # resultado o un recuento, es del LLM o de la votación del punto
+        # siguiente que el troceo no separó, y se quita.
         if tipo == "dacion_cuenta" and resultado is not None and resultado != BO.SinResultado:
             g.set((p, BO.tieneResultado, BO.SinResultado))
             resultado = BO.SinResultado
         g.add((p, BO.tipoPunto, Literal(tipo)))
         g.add((p, RDF.type, BO.PuntoOrdenDia))
         # una propuesta recuperada es del gobierno salvo que el título nombre a
-        # otro grupo (el grupo salía del texto: "designar representante del
-        # Grupo Municipal EH BILDU" en una resolución de Alcaldía)
+        # otro grupo (el texto puede nombrar a un grupo sin que lo presente:
+        # "designar representante del Grupo Municipal EH BILDU")
         if recuperado and tipo == "propuesta_gobierno" and not _GRUPO_EN_TITULO.search(_n(titulo)[:200]):
             g.remove((p, BO.presentadaPor, None))
             g.add((p, BO.presentadaPor, BR.grupo_equipo_de_gobierno))
@@ -704,8 +700,8 @@ def clasificar_puntos(g) -> dict:
             ent = BR[f"org_{k}"]
             g.add((ent, RDF.type, BO.Organizacion))
             # la variante más completa como nombre; a igual longitud, la que no va toda en
-            # mayúsculas y después la alfabética (antes el empate dependía del orden en que
-            # se recorría el grafo y la etiqueta cambiaba de una reconstrucción a otra)
+            # mayúsculas y después la alfabética, para que la etiqueta sea la misma en cada
+            # reconstrucción
             g.set((ent, RDFS.label, Literal(max(nombres[k], key=lambda n: (len(n.split()) <= 12, len(n),
                                                                            not n.isupper(), n)))))
         else:

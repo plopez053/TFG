@@ -32,12 +32,9 @@ TIPOS = {
     "empresa": "organizacion", "institucion": "organizacion", "institución": "organizacion",
 }
 
-# Sufijos jurídicos y coletillas que NO deben crear un nodo distinto.
-# "s\.?\s?a\.?(?:\s?u\.?)?"/"...l\.?(?:\s?u\.?)?": la "U" final de "S.A.U."/
-# "S.L.U." (unipersonal) no la cubría la versión anterior, así que
-# "Bilbao Kirolak S.A.U." quedaba como entidad distinta de "Bilbao Kirolak
-# S.A." / "Bilbao Kirolak" en vez de fundirse en el mismo nodo. Verificado:
-# fragmentaba una sola organización en 3 nodos separados.
+# Sufijos jurídicos y coletillas que no deben crear un nodo distinto, incluida
+# la "U" final de "S.A.U."/"S.L.U." (unipersonal): "Bilbao Kirolak S.A.U.",
+# "Bilbao Kirolak S.A." y "Bilbao Kirolak" son el mismo nodo.
 _SUFIJOS = re.compile(
     r"[,\s]+(?:s\.?\s?a\.?(?:\s?u\.?)?|s\.?\s?l\.?(?:\s?u\.?)?|s\.?\s?coop\.?|s\.?\s?c\.?|oal|o\.?a\.?l\.?|"
     r"a\.?i\.?e\.?|ute|sociedad an[oó]nima|sociedad limitada|fundaz?i?oa?|fundaci[oó]n)\.?$",
@@ -123,23 +120,18 @@ OUT = GRAFO_TTL
 BO = Namespace("http://bilbao.tfg/ontology#")
 BR = Namespace("http://bilbao.tfg/resource/")
 
-# Valores válidos de bo:resultadoEnmienda (ver ontology.ttl). "retirada" se
-# añade aquí como quinto valor legítimo -- una enmienda, igual que una
-# proposición, puede retirarse antes de votarse -- aunque el prompt de
-# build_graph.py::EXTRACT_PROMPT solo pide los otros 4; se descubrió al
-# validar el grafo con shapes.ttl (2 casos reales en 2026-09-13).
+# Valores válidos de bo:resultadoEnmienda (ver ontology.ttl). Además de los 4
+# que pide el prompt de build_graph.py::EXTRACT_PROMPT se admite "retirada":
+# una enmienda, igual que una proposición, puede retirarse antes de votarse.
 _RESULTADO_ENMIENDA_VALIDOS = {
     "aceptada_por_proponente", "aprobada_en_votacion",
     "rechazada_en_votacion", "sin_votar", "retirada",
 }
-# El LLM a veces inventa un valor fuera de vocabulario (mismo hallazgo de la
-# validación SHACL). Se resuelve caso a caso contra el acta original en vez de
-# adivinar por el texto del valor -- "rechazada_en_proponente" (único caso,
-# 23-02-2017, enmienda del EQUIPO DE GOBIERNO a la proposición de EH BILDU
-# sobre cooperativas de vivienda, pág. 172 del acta) sonaba a "rechazada" pero
-# el acta dice literalmente "se acepta la enmienda de modificación del EQUIPO
-# DE GOBIERNO" tras votación nominal (21 a favor, 7 en contra): es
-# aprobada_en_votacion, no rechazada. Verificado leyendo el PDF, no inferido.
+# Valores fuera de vocabulario que ha inventado el LLM, resueltos a mano contra
+# el acta. "rechazada_en_proponente" (23-02-2017, enmienda del EQUIPO DE
+# GOBIERNO a la proposición de EH BILDU sobre cooperativas de vivienda, pág. 172):
+# el acta dice "se acepta la enmienda de modificación del EQUIPO DE GOBIERNO"
+# tras votación nominal (21 a favor, 7 en contra), así que es aprobada_en_votacion.
 _RESULTADO_ENMIENDA_NORM = {
     "rechazada_en_proponente": "aprobada_en_votacion",
 }
@@ -156,7 +148,7 @@ RESULTADO_IND = {
     "retirada": BO.Retirada, "aprobada con enmienda": BO.AprobadaConEnmienda,
     "sin resultado": BO.SinResultado,
 }
-# Variantes de resultados (encoding corrupto, Basque, typos, sinónimos) → valor canónico
+# Variantes de resultados (codificación rota, euskera, erratas, sinónimos) → valor canónico
 _RESULTADO_NORM = {
     "desestimada": "rechazada",
     "desestimacion": "rechazada",
@@ -175,10 +167,10 @@ _RESULTADO_NORM = {
     "aprobadada con enmienda": "aprobada con enmienda",
     "decayó": "decae",
     "decay": "decae",
-    "onestea": "aprobada",      # Basque: aceptar/aprobar
-    "onartu": "aprobada",       # Basque: aprobado
-    "ez onartua": "rechazada",  # Basque: no aprobado
-    "bozkatu": "sin resultado", # Basque: votar (indeterminado)
+    "onestea": "aprobada",  # euskera: aceptar/aprobar
+    "onartu": "aprobada",  # euskera: aprobado
+    "ez onartua": "rechazada",  # euskera: no aprobado
+    "bozkatu": "sin resultado",  # euskera: votar (indeterminado)
     "proponer": "sin resultado",
     "abstención": "sin resultado",
     "abstencion": "sin resultado",
@@ -208,48 +200,31 @@ _RE_RECHAZADA_PROP = re.compile(
     r"(?:queda|resulta)\s+rechazad[ao]\s+la\s+proposici[oó]n|se\s+rechaza\s+la\s+proposici[oó]n",
     re.IGNORECASE,
 )
-# "queda aprobada" añadido junto a "se acepta/aprueba" -- asimetría real
-# encontrada 2026-09-16 (Ronda 40, verificación por texto completo del
-# corpus): _RE_RECHAZADA_PROP ya reconocía "queda rechazada" ADEMÁS de "se
-# rechaza", pero esta regex solo reconocía "se acepta/aprueba", nunca "queda
-# aprobada la proposición..." (frase real y habitual del acta, ej.
-# 18-06-2008 ítem 38: "queda aprobada la proposición formulada por el
-# Gobierno Municipal del EAJ-PNV..." clasificada como "sin resultado" por el
-# fallback del LLM cuando el acta lo decía sin ambigüedad).
+# "se acepta/aprueba" y también "queda aprobada", la frase habitual del acta
+# ("queda aprobada la proposición formulada por el Gobierno Municipal...")
 _RE_APROBADA_PROP = re.compile(
     r"(?:se\s+(?:acepta|aprueba)|queda\s+aprobada)\s+la\s+proposici[oó]n(?!.*enmienda)", re.IGNORECASE
 )
-# \bdecaen?\b: "decae" (singular) Y "decaen" (plural, cuando varias enmiendas/
-# la proposición decaen juntas en la misma frase -- "\bdecae\b" solo (sin la
-# "n" opcional) se quedaba sin disparar en el 100% de los 51 casos reales de
-# "decaen" del corpus, cayendo al fallback del LLM, que en muchos de ellos
-# clasificaba mal (verificado contra el PDF real: 24-09-2015, ítem 49, PP,
-# "...decaen tanto la enmienda de UDALBERRI... como la proposición presentada
-# por el Grupo Municipal PARTIDO POPULAR" clasificado por el LLM como
-# "aprobada con enmienda" cuando en realidad decayó). Ronda 40, 2026-09-16.
+# \bdecaen?\b: "decae" y también "decaen", cuando varias enmiendas o la
+# proposición decaen en la misma frase ("...decaen tanto la enmienda de
+# UDALBERRI... como la proposición presentada por el Grupo Municipal PARTIDO
+# POPULAR"); el LLM suele clasificar estos casos como "aprobada con enmienda".
 _RE_DECAE_PROP = re.compile(r"\bdecaen?\b", re.IGNORECASE)
-# "Queda retirada la (precedente) proposición/Moción..." -- desenlace real y
-# MUY frecuente (103 apariciones en el texto completo del corpus, Ronda 40,
-# 2026-09-16) que antes nunca se comprobaba aquí: dependía enteramente del
-# fallback (más flojo) de la clasificación libre del LLM. Comprobado ANTES
-# que _RE_DECAE_PROP porque el mismo vote_result puede mencionar ambas cosas
-# a la vez ("Queda retirada la proposición n.º 23... por lo que decae
-# también la enmienda...") -- ahí el desenlace de LA PROPOSICIÓN es
-# "retirada" (el "decae" de después es sobre la enmienda, consecuencia
-# secundaria, no la proposición en sí).
+# "Queda retirada la (precedente) proposición/Moción...": desenlace frecuente
+# en el corpus. Se comprueba antes que _RE_DECAE_PROP porque el mismo
+# vote_result puede decir las dos cosas ("Queda retirada la proposición n.º
+# 23... por lo que decae también la enmienda..."): la proposición queda
+# retirada y lo que decae es la enmienda.
 _RE_RETIRADA_PROP = re.compile(
     r"queda\s+retirad[ao]\s+la\s+(?:precedente\s+)?(?:proposici[oó]n|moci[oó]n)", re.IGNORECASE
 )
 
 
 # usa vote_result cuando indica el desenlace sin ambigüedad, en vez de la clasificación del LLM.
-# "retirada"/"decae" van PRIMERO y SIN gate: son las frases legales más
-# inequívocas (bug real corregido 2026-09-11 — el LLM clasificaba
-# sistemáticamente "se aprueba la enmienda..., por lo que decae la
-# proposición" como "aprobada con enmienda" o "rechazada" en cientos de
-# casos; el gate anterior solo confiaba en "decae" cuando el LLM no había
-# dado ninguna respuesta, así que nunca corregía una respuesta equivocada con
-# confianza, ver memoria/decisiones_tecnicas.md §4.5).
+# "retirada" y "decae" se comprueban primero y aunque el LLM haya dado un resultado:
+# son las frases más inequívocas del acta, y el LLM clasifica a menudo "se aprueba la
+# enmienda..., por lo que decae la proposición" como "aprobada con enmienda" o "rechazada"
+# (ver memoria/decisiones_tecnicas.md §4.5).
 def resultado_cruzado(vote_result: str, resultado_llm: str) -> str:
     if not vote_result:
         return resultado_llm
@@ -307,12 +282,10 @@ def _fecha_key(f):
 
 # crea los nodos :Concejal (+ bo:perteneceA, + bo:esAlcalde) y devuelve
 # (idx apellido->candidatos, alcaldes, nombre completo normalizado->URI).
-# Este tercer índice existe para que las "entidades mencionadas" (extraídas
-# por el LLM del contenido de la proposición) no creen un nodo `ent_` nuevo
-# y desconectado cuando en realidad se refieren a un concejal o técnico que
-# YA tiene su propio nodo con grupo/votos/intervenciones -- verificado: sin
-# esto, 129 concejales/técnicos aparecían duplicados como una "entidad"
-# fantasma sin ninguna relación con el resto de sus datos.
+# El tercer índice sirve para que una "entidad mencionada" (extraída por el
+# LLM del contenido de la proposición) que es un concejal o técnico reutilice
+# su nodo, con su grupo, votos e intervenciones, en lugar de crear un nodo
+# `ent_` desconectado.
 def cargar_concejales(g):
     idx, alcaldes, nombres_completos = {}, [], {}
     if not os.path.exists(CONCEJALES):
@@ -370,23 +343,10 @@ _ALCALDES = [
 ]
 
 
-# MEJORA FUTURA (no implementada, apuntada 2026-09-13): de los 21 apellidos
-# que hoy comparten 2+ concejales, 9 combinaciones apellido+partido coinciden
-# en el tiempo y ni fecha ni grupo las desambigua (ver abajo, "ambigüedad
-# real"). De esas 9, en 6 los dos concejales son de género distinto (p.ej.
-# GIL: Alfonso vs. Begoña) -- el acta SÍ los distingue por "SR."/"SRA." al
-# hablar, pero `speaker_regex` en vectorial/indexado.py lo usa para encontrar el
-# nombre y luego lo descarta sin guardarlo. Si se conservara, junto con un
-# campo de género en concejales.jsonl (no existe hoy, habría que añadirlo),
-# se podrían resolver esos 6 casos. Solo ayudaría a bo:intervino/oradores
-# (la lista de votos nominales no lleva SR./SRA. por persona, es un listado
-# plano de apellidos, así que ahí no cambiaría nada). Coste medido: re-correr
-# extraer.py (proposiciones) sobre las 236 actas es rápido (~0.1-1s/PDF, sin LLM,
-# ~5-10 min en total) porque build_graph.py NO reprocesa "oradores" con el
-# LLM (solo lo copia tal cual) -- bastaría fusionar el "oradores" nuevo en
-# proposals_enriched.jsonl por id, sin re-enriquecer nada más. Aun así
-# requiere tocar 3 sitios (vectorial/indexado.py, concejales.jsonl, este archivo),
-# por eso se deja pendiente en vez de hacerlo ahora.
+# Limitación conocida: hay apellidos que comparten a la vez dos concejales del
+# mismo grupo, y ni la fecha ni el grupo los distinguen. Cuando son de género
+# distinto, el "SR."/"SRA." del acta al hablar bastaría, pero `speaker_regex` en
+# vectorial/indexado.py no lo guarda y concejales.jsonl no tiene el género.
 # apellido (del speaker_regex) + fecha -> URI del concejal en ese mandato
 def resolver_concejal(idx, alcaldes, apellido, fecha, grupo_hint=None):
     if not apellido:
@@ -406,14 +366,10 @@ def resolver_concejal(idx, alcaldes, apellido, fecha, grupo_hint=None):
         activos = [c for c in activos if c[3] == g2] or activos
     if not activos:
         return None
-    # Ambigüedad real: dos concejales DISTINTOS activos a la vez con el mismo
-    # apellido, y ni la fecha ni el grupo la resuelven (verificado contra el
-    # PDF: el acta a veces solo escribe el apellido suelto -- "SR. GARCÍA:" --
-    # sin nada más que lo distinga, así que no hay ninguna base en el texto
-    # disponible para elegir entre ellos). Antes se cogía el primero de la
-    # lista sin más garantía que el orden de concejales.jsonl -- una moneda
-    # al aire. Mejor omitir el dato que dárselo con seguridad a la persona
-    # equivocada.
+    # Ambigüedad real: dos concejales distintos activos a la vez con el mismo
+    # apellido, y ni la fecha ni el grupo la resuelven (el acta a veces solo
+    # escribe "SR. GARCÍA:"). Se omite el dato en lugar de atribuirlo a uno de
+    # los dos al azar.
     if len({c[0] for c in activos}) > 1:
         return None
     return activos[0][0]
@@ -440,8 +396,8 @@ def build():
     # iniciativas vecinales desde 2022, extraordinarias de punto único...
     if os.path.exists(ENRICHED_EXTRA):
         extra = load_jsonl(ENRICHED_EXTRA)
-        # solo los puntos que extraer.py produce ahora: el fichero enriquecido
-        # conserva los de ejecuciones anteriores (otra página o numeración)
+        # solo los puntos que produce la versión actual de extraer.py: el fichero
+        # enriquecido conserva los de ejecuciones anteriores (otra página o numeración)
         vigentes = {p["id"] for p in load_jsonl(dato_grafo("proposals_extra.jsonl"))}
         extra = [r for r in extra if r["id"] in vigentes]
         ya = {r["id"] for r in recs}
@@ -463,16 +419,10 @@ def build():
         if r.get("_extra"):
             # recuperado del texto completo del acta (extraer.py), no del indexador
             g.add((pr, BO.origenExtraccion, Literal("segmentar")))
-        # 500, no 200: el título de un punto del orden del día casi siempre
-        # empieza con el mismo boilerplate ("PROPOSICIÓN que presenta el
-        # Grupo Municipal X, cuya parte dispositiva es del tenor literal
-        # siguiente:") antes de llegar al asunto real -- con 200 caracteres,
-        # 46/3422 proposiciones (1,3%) se cortaban ANTES de que apareciera
-        # ninguna palabra del contenido real (verificado: "Bilbobús" quedaba
-        # fuera del título truncado de una proposición sobre el Bilbobús,
-        # rompiendo cualquier FILTER por palabra clave del asunto sobre
-        # bo:tituloTopic). Con 500, 0/3422 quedan cortados dentro del
-        # boilerplate. Ronda 40, 2026-09-16.
+        # 500 caracteres: el título de un punto casi siempre empieza con la misma
+        # fórmula ("PROPOSICIÓN que presenta el Grupo Municipal X, cuya parte
+        # dispositiva es del tenor literal siguiente:") y con menos se cortaría antes
+        # del asunto, que es lo que buscan los FILTER sobre bo:tituloTopic.
         g.add((pr, BO.tituloTopic, Literal(r["topic"][:500])))
         g.add((pr, BO.fecha, Literal(r["date"])))
         año = (r["date"].split("-")[-1] if r.get("date") else "")
@@ -493,11 +443,10 @@ def build():
         g.add((gr, RDF.type, BO.Grupo)); g.add((gr, RDFS.label, Literal(grupo)))
         g.add((pr, BO.presentadaPor, gr))
 
-        # Sin grupo político: intenta rescatar quién la presentó de verdad
-        # (particular o asociación vecinal/AMPA) en vez de dejarlo perdido
-        # dentro de "Desconocido" -- mismo canon_entidad() que ya usan las
-        # entidades mencionadas, para reutilizar el nodo si esa persona u
-        # organización ya aparece en el grafo por otro motivo.
+        # Sin grupo político: quién la presentó (particular o asociación
+        # vecinal/AMPA) en lugar de "Desconocido". Usa canon_entidad(), como
+        # las entidades mencionadas, para reutilizar el nodo si esa persona u
+        # organización ya aparece en el grafo.
         if grupo == "Desconocido":
             particular = extrae_particular(r.get("topic", ""))
             if particular:
@@ -517,9 +466,9 @@ def build():
         if año.isdigit(): g.add((pl, BO.anio, Literal(int(año), datatype=XSD.integer)))
         g.add((pr, BO.enPleno, pl))
 
-        # Resultado (normalizado para corregir variantes Basque, encoding, typos),
+        # Resultado (normalizado para corregir variantes en euskera, codificación y erratas),
         # con verificación cruzada determinista contra vote_result cuando el LLM
-        # se equivocó o no dio resultado (ver resultado_cruzado()).
+        # se equivoca o no da resultado (ver resultado_cruzado()).
         res_llm = normaliza_resultado(r.get("resultado", ""))
         res_raw = resultado_cruzado(r.get("vote_result", ""), res_llm)
         g.add((pr, BO.tieneResultado, RESULTADO_IND.get(res_raw, BO.SinResultado)))
@@ -554,9 +503,9 @@ def build():
                 if t_match != tp_uri:  # evitar duplicar el tema principal
                     g.add((pr, BO.trataSobre, t_match))
             else:
-                # Subtema libre: URI PROPOSICIÓN-ESPECÍFICA para evitar que el mismo
-                # slug acumule varios skos:broader a canonicos distintos (causa de la
-                # inflacion de trataTemaAmplio que afectaba al grafo anterior).
+                # Subtema libre: URI propia de la proposición, para que un mismo slug no
+                # acumule varios skos:broader a temas canónicos distintos (inflaría
+                # bo:trataTemaAmplio).
                 sub = BR[f"t_{r['id']}_{slug(t)}"]
                 g.add((sub, RDF.type, BO.Tema))
                 g.add((sub, SKOS.prefLabel, Literal(t_clean)))
@@ -572,8 +521,8 @@ def build():
             if not nom_raw or es_grupo_disfrazado(nom_raw):
                 continue
             # ¿Es en realidad un concejal o técnico que ya tiene su propio
-            # nodo (con grupo, votos, intervenciones)? Reusar ese URI en vez
-            # de crear un `ent_` fantasma desconectado del resto de sus datos.
+            # nodo (con grupo, votos, intervenciones)? Se reutiliza esa URI en
+            # vez de crear un `ent_` desconectado del resto de sus datos.
             conc_uri = conc_nombres.get(norm_label(nom_raw))
             if conc_uri is not None:
                 g.add((pr, BO.menciona, conc_uri))
@@ -584,13 +533,10 @@ def build():
             etiqueta, tipo_n, clave = can
             ent = BR[f"ent_{clave}"]
             g.add((ent, RDF.type, ENTIDAD_CLS.get(tipo_n, BO.Entidad)))
-            # Primera grafía vista "gana": sin este chequeo, la misma entidad
-            # mencionada con distinta caja en distintas actas ("BILBAO
-            # EKINTZA" vs "Bilbao Ekintza") acumulaba VARIAS rdfs:label en el
-            # mismo nodo -- verificado con varios casos reales (Bilbao
-            # Ekintza, Bilbao Kirolak, SURBISA, Bilbao la Vieja), cada uno
-            # apareciendo como fila duplicada en cualquier consulta que
-            # agrupe por etiqueta.
+            # La primera grafía vista se queda: si no, la misma entidad con
+            # distinta caja en distintas actas ("BILBAO EKINTZA" / "Bilbao
+            # Ekintza") tendría varias rdfs:label y saldría duplicada en
+            # cualquier consulta que agrupe por etiqueta.
             if not g.value(ent, RDFS.label):
                 g.add((ent, RDFS.label, Literal(etiqueta)))
             g.add((pr, BO.menciona, ent))

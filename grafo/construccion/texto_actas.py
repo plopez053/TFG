@@ -146,13 +146,13 @@ def transcribir(pdf: str, cliente, modelo):
 
 # Puntos del orden del día de cada acta, a partir del texto completo del PDF.
 #
-# El grafo se construyó con los fragmentos del indexador del RAG vectorial, que
-# solo corta en "N. PROPUESTA / PROPOSICIÓN / MOCIÓN / DICTAMEN". Desde 2022 las
-# actas tienen un apartado "VII. Participación de vecinos/as, asociaciones y
-# entidades en el Pleno" con puntos "N. INICIATIVA VECINAL" / "N. HERRI EKIMENA",
-# y algunos plenos abren con un bloque de iniciativas: ninguno se cortaba, y su
-# texto quedaba pegado al punto anterior. Tampoco se cortaban las extraordinarias
-# sin puntos numerados (presupuestos, debate del estado de la ciudad).
+# Los fragmentos del indexador del RAG vectorial solo cortan en "N. PROPUESTA /
+# PROPOSICIÓN / MOCIÓN / DICTAMEN". Desde 2022 las actas tienen un apartado
+# "VII. Participación de vecinos/as, asociaciones y entidades en el Pleno" con
+# puntos "N. INICIATIVA VECINAL" / "N. HERRI EKIMENA", y algunos plenos abren con
+# un bloque de iniciativas: con ese troceo, su texto queda pegado al punto
+# anterior. Tampoco se cortan las extraordinarias sin puntos numerados
+# (presupuestos, debate del estado de la ciudad).
 #
 # Aquí se corta en cualquier encabezado de punto al principio de línea,
 # castellano o euskera, y solo si el número sigue la secuencia del acta (las
